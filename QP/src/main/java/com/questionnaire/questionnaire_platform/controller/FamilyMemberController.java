@@ -2,6 +2,7 @@ package com.questionnaire.questionnaire_platform.controller;
 
 import com.questionnaire.questionnaire_platform.dto.FamilyMemberCreateRequest;
 import com.questionnaire.questionnaire_platform.dto.FamilyMemberResponse;
+import com.questionnaire.questionnaire_platform.dto.FamilyMemberUpdateRequest;
 import com.questionnaire.questionnaire_platform.dto.RelativeCountReconciliation;
 import com.questionnaire.questionnaire_platform.service.FamilyMemberService;
 import jakarta.validation.Valid;
@@ -47,6 +48,12 @@ public class FamilyMemberController {
     public ResponseEntity<FamilyMemberResponse> getById(@PathVariable UUID sessionId,
                                                            @PathVariable UUID familyMemberId) {
         return ResponseEntity.ok(familyMemberService.getById(sessionId, familyMemberId));
+    }
+
+    @PatchMapping("/{familyMemberId}")
+    public ResponseEntity<FamilyMemberResponse> update(@PathVariable UUID sessionId, @PathVariable UUID familyMemberId,
+                                                          @Valid @RequestBody FamilyMemberUpdateRequest request) {
+        return ResponseEntity.ok(familyMemberService.update(sessionId, familyMemberId, request));
     }
 
     @DeleteMapping("/{familyMemberId}")

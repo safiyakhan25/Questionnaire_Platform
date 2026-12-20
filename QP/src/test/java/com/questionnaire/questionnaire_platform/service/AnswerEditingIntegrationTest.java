@@ -41,6 +41,7 @@ class AnswerEditingIntegrationTest {
     private ObjectMapper objectMapper;
 
     private UUID basicTemplateId;
+    private UUID womenTemplateId;
     private UUID genderQuestionId;
     private UUID isPregnantQuestionId;
 
@@ -52,7 +53,7 @@ class AnswerEditingIntegrationTest {
                 objectMapper.readTree("[{\"label\":\"Male\",\"value\":\"MALE\"},{\"label\":\"Female\",\"value\":\"FEMALE\"}]"),
                 null, null);
 
-        UUID womenTemplateId = createTemplate(templateService, workflowId, "WOMEN", 2,
+        womenTemplateId = createTemplate(templateService, workflowId, "WOMEN", 2,
                 objectMapper.readTree("{\"==\":[{\"var\":\"gender_at_birth\"},\"FEMALE\"]}"), SubjectScope.PROBAND_ONLY);
         isPregnantQuestionId = createQuestion(questionService, womenTemplateId, "is_pregnant", QuestionType.RADIO, 1,
                 objectMapper.readTree("[{\"label\":\"Yes\",\"value\":true},{\"label\":\"No\",\"value\":false}]"),
@@ -96,6 +97,47 @@ class AnswerEditingIntegrationTest {
 
         List<VisitedTemplateResponse> visited = assessmentService.visitedTemplates(sessionId, null);
         assertThat(visited).extracting(VisitedTemplateResponse::templateCode).containsExactly("BASIC", "WOMEN");
+    }
+
+    @Test
+    void visitedTemplatesIncludesEachTemplatesOwnMandatoryCompletionPercentage() {
+        UUID sessionId = startSession();
+        answer(sessionId, genderQuestionId, "\"FEMALE\"");
+        assessmentService.nextTemplate(sessionId, null);
+        // WOMEN only appears in visitedTemplates() once something on it is actually answered - its
+        // only question is the required one, so there's no "visited but still 0%" state reachable
+        // with this fixture; BASIC's own gender_at_birth question has no "required" validation, so
+        // it's visited with nothing mandatory to divide by (null, not 0%) from the very first answer.
+        VisitedTemplateResponse basic = assessmentService.visitedTemplates(sessionId, null).stream()
+                .filter(t -> t.templateCode().equals("BASIC")).findFirst().orElseThrow();
+        assertThat(basic.completionPercentage()).isNull();
+
+        answer(sessionId, isPregnantQuestionId, "false");
+
+        VisitedTemplateResponse womenAfter = assessmentService.visitedTemplates(sessionId, null).stream()
+                .filter(t -> t.templateCode().equals("WOMEN")).findFirst().orElseThrow();
+        assertThat(womenAfter.completionPercentage()).isEqualTo(100);
+    }
+
+    @Test
+    void visitedTemplatesCompletionPercentageReflectsAPartiallyAnsweredTemplate() {
+        UUID secondRequiredQuestionId = createQuestion(questionService, womenTemplateId, "due_date", QuestionType.DATE, 2,
+                null, objectMapper.readTree("{\"required\":true}"), null);
+
+        UUID sessionId = startSession();
+        answer(sessionId, genderQuestionId, "\"FEMALE\"");
+        assessmentService.nextTemplate(sessionId, null);
+        answer(sessionId, isPregnantQuestionId, "true"); // only one of WOMEN's two required questions
+
+        VisitedTemplateResponse partial = assessmentService.visitedTemplates(sessionId, null).stream()
+                .filter(t -> t.templateCode().equals("WOMEN")).findFirst().orElseThrow();
+        assertThat(partial.completionPercentage()).isEqualTo(50);
+
+        answer(sessionId, secondRequiredQuestionId, "\"2027-05-01T00:00:00\"");
+
+        VisitedTemplateResponse complete = assessmentService.visitedTemplates(sessionId, null).stream()
+                .filter(t -> t.templateCode().equals("WOMEN")).findFirst().orElseThrow();
+        assertThat(complete.completionPercentage()).isEqualTo(100);
     }
 
     @Test

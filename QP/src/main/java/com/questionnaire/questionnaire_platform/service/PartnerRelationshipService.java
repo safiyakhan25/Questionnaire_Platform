@@ -2,6 +2,7 @@ package com.questionnaire.questionnaire_platform.service;
 
 import com.questionnaire.questionnaire_platform.dto.PartnerRelationshipCreateRequest;
 import com.questionnaire.questionnaire_platform.dto.PartnerRelationshipResponse;
+import com.questionnaire.questionnaire_platform.dto.PartnerRelationshipUpdateRequest;
 import com.questionnaire.questionnaire_platform.entity.MatingLineType;
 import com.questionnaire.questionnaire_platform.entity.PartnerRelationship;
 import com.questionnaire.questionnaire_platform.entity.Person;
@@ -45,6 +46,7 @@ public class PartnerRelationshipService {
     private final QuestionnaireSessionRepository sessionRepository;
     private final PartnerRelationshipRepository partnerRelationshipRepository;
     private final IndividualResolver individualResolver;
+    private final FamilyMemberService familyMemberService;
 
     @Transactional
     public PartnerRelationshipResponse create(UUID sessionId, PartnerRelationshipCreateRequest request) {
@@ -78,7 +80,14 @@ public class PartnerRelationshipService {
         relationship.setEndedYear(request.endedYear());
         relationship.setCreatedAt(LocalDateTime.now());
 
-        return PartnerRelationshipResponse.from(partnerRelationshipRepository.save(relationship));
+        PartnerRelationship saved = partnerRelationshipRepository.save(relationship);
+        if (reproductiveStatus == ReproductiveStatusType.HAS_CHILDREN) {
+            // Retroactive backfill: if either partner already has children recorded (e.g. this
+            // relationship is being added after the fact), attach the other as their second parent
+            // too - see FamilyMemberService.backfillSecondParentForExistingChildren's own comment.
+            familyMemberService.backfillSecondParentForExistingChildren(session.getPerson(), personA, personB);
+        }
+        return PartnerRelationshipResponse.from(saved);
     }
 
     public List<PartnerRelationshipResponse> getAll(UUID sessionId) {
@@ -90,6 +99,28 @@ public class PartnerRelationshipService {
 
     public PartnerRelationshipResponse getById(UUID sessionId, UUID relationshipId) {
         return PartnerRelationshipResponse.from(findRelationshipOrThrow(sessionId, relationshipId));
+    }
+
+    @Transactional
+    public PartnerRelationshipResponse update(UUID sessionId, UUID relationshipId, PartnerRelationshipUpdateRequest request) {
+        requireInProgress(findSessionOrThrow(sessionId));
+        PartnerRelationship relationship = findRelationshipOrThrow(sessionId, relationshipId);
+
+        MatingLineType matingLineType = request.matingLineType() != null ? request.matingLineType() : MatingLineType.MATING_LINE;
+        ReproductiveStatusType reproductiveStatus = request.reproductiveStatus() != null
+                ? request.reproductiveStatus() : ReproductiveStatusType.UNKNOWN;
+        validateConditionalFields(matingLineType, request.relationshipStatus(), reproductiveStatus,
+                request.unshownChildrenCount(), request.consanguineous(), request.consanguinityDegree(), request.endedYear());
+
+        relationship.setMatingLineType(matingLineType);
+        relationship.setReproductiveStatus(reproductiveStatus);
+        relationship.setRelationshipStatus(request.relationshipStatus());
+        relationship.setConsanguineous(request.consanguineous());
+        relationship.setUnshownChildrenCount(request.unshownChildrenCount());
+        relationship.setConsanguinityDegree(request.consanguinityDegree());
+        relationship.setEndedYear(request.endedYear());
+
+        return PartnerRelationshipResponse.from(relationship);
     }
 
     @Transactional

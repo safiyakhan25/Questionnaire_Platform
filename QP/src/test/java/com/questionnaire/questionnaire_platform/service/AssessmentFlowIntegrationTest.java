@@ -10,12 +10,18 @@ import com.questionnaire.questionnaire_platform.dto.QuestionResponseView;
 import com.questionnaire.questionnaire_platform.dto.SessionSummaryResponse;
 import com.questionnaire.questionnaire_platform.entity.MaternalPaternalSideType;
 import com.questionnaire.questionnaire_platform.entity.QuestionType;
+import com.questionnaire.questionnaire_platform.entity.QuestionnaireSession;
 import com.questionnaire.questionnaire_platform.entity.RelationshipType;
 import com.questionnaire.questionnaire_platform.entity.SubjectScope;
+import com.questionnaire.questionnaire_platform.entity.Template;
 import com.questionnaire.questionnaire_platform.exception.InvalidAnswerException;
 import com.questionnaire.questionnaire_platform.exception.ResourceNotFoundException;
 import com.questionnaire.questionnaire_platform.exception.TemplateIncompleteException;
+import jakarta.persistence.EntityManager;
+import com.questionnaire.questionnaire_platform.repository.FamilyMemberRepository;
 import com.questionnaire.questionnaire_platform.repository.PersonRepository;
+import com.questionnaire.questionnaire_platform.repository.QuestionnaireSessionRepository;
+import com.questionnaire.questionnaire_platform.repository.TemplateRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -52,9 +58,18 @@ class AssessmentFlowIntegrationTest {
     @Autowired
     private PersonRepository personRepository;
     @Autowired
+    private FamilyMemberRepository familyMemberRepository;
+    @Autowired
+    private QuestionnaireSessionRepository sessionRepository;
+    @Autowired
+    private TemplateRepository templateRepository;
+    @Autowired
     private ObjectMapper objectMapper;
+    @Autowired
+    private EntityManager entityManager;
 
     private UUID workflowId;
+    private UUID basicTemplateId;
     private UUID firstNameQuestionId;
     private UUID genderQuestionId;
     private UUID isPregnantQuestionId;
@@ -63,7 +78,7 @@ class AssessmentFlowIntegrationTest {
     @BeforeEach
     void seedWorkflow() {
         workflowId = createWorkflow(workflowService, "TEST_WF", 1);
-        UUID basicTemplateId = createTemplate(templateService, workflowId, "BASIC", 1, null, SubjectScope.PROBAND_ONLY);
+        basicTemplateId = createTemplate(templateService, workflowId, "BASIC", 1, null, SubjectScope.PROBAND_ONLY);
         firstNameQuestionId = createQuestion(questionService, basicTemplateId, "first_name", QuestionType.TEXT, 1,
                 null, objectMapper.readTree("{\"required\":true}"), null);
         genderQuestionId = createQuestion(questionService, basicTemplateId, "gender_at_birth", QuestionType.RADIO, 2,
@@ -116,6 +131,41 @@ class AssessmentFlowIntegrationTest {
         assertThat(next.templateCode()).isEqualTo("WOMEN");
     }
 
+    // A template whose only question is gated behind a visibilityRule that never ends up true for
+    // this subject (e.g. "Gender Transition") is otherwise still landed on as `current` - a blank
+    // stop with nothing to fill in and no explanation why. Covers the fix: such a template is
+    // skipped over entirely during Next navigation, same as a templateRule-gated template already
+    // is in templateNavigationSkipsInapplicableTemplate above.
+    @Test
+    void templateNavigationSkipsATemplateWhoseOnlyQuestionIsHiddenByVisibilityRule() {
+        UUID blankStopTemplateId = createTemplate(templateService, workflowId, "BLANK_STOP", 4, null, SubjectScope.PROBAND_ONLY);
+        createQuestion(questionService, blankStopTemplateId, "never_shown", QuestionType.TEXT, 1, null, null,
+                objectMapper.readTree("{\"==\":[{\"var\":\"first_name\"},\"nobody-has-this-name\"]}"));
+
+        UUID sessionId = startSession();
+        answer(sessionId, firstNameQuestionId, "\"Safiya\"");
+        answer(sessionId, genderQuestionId, "\"MALE\"");
+
+        CurrentTemplateResponse next = assessmentService.nextTemplate(sessionId, null);
+        assertThat(next.completed()).isTrue();
+    }
+
+    // A template with NO questions at all (e.g. a virtual hub stop the frontend renders as its own
+    // page) is a legitimate stop, not a "blank" one hiding content it would otherwise show - the
+    // fix above must not skip it.
+    @Test
+    void doesNotSkipATemplateThatHasNoQuestionsAtAll() {
+        createTemplate(templateService, workflowId, "HUB_STOP", 4, null, SubjectScope.PROBAND_ONLY);
+
+        UUID sessionId = startSession();
+        answer(sessionId, firstNameQuestionId, "\"Safiya\"");
+        answer(sessionId, genderQuestionId, "\"MALE\"");
+
+        CurrentTemplateResponse next = assessmentService.nextTemplate(sessionId, null);
+        assertThat(next.completed()).isFalse();
+        assertThat(next.templateCode()).isEqualTo("HUB_STOP");
+    }
+
     // Step 6: the exact gap found by accident earlier in this project (a test script submitted an
     // answer for a not-yet-reached template and it silently succeeded) - now explicitly covered.
     @Test
@@ -138,6 +188,50 @@ class AssessmentFlowIntegrationTest {
         assertThatThrownBy(() -> assessmentService.nextTemplate(sessionId, null))
                 .isInstanceOf(TemplateIncompleteException.class)
                 .hasMessageContaining("gender_at_birth");
+    }
+
+    @Test
+    void missingAnswerKeysReturnsEmptyWhenEveryRequiredVisibleQuestionIsAnswered() {
+        UUID sessionId = startSession();
+        answer(sessionId, firstNameQuestionId, "\"Safiya\"");
+        answer(sessionId, genderQuestionId, "\"MALE\"");
+
+        List<String> missing = missingAnswerKeysFor(sessionId, basicTemplateId, null);
+
+        assertThat(missing).isEmpty();
+    }
+
+    @Test
+    void missingAnswerKeysListsAnswerKeyOfAnUnansweredRequiredVisibleQuestion() {
+        UUID sessionId = startSession();
+        answer(sessionId, firstNameQuestionId, "\"Safiya\"");
+        // gender_at_birth left unanswered - BASIC's other required, visible question
+
+        List<String> missing = missingAnswerKeysFor(sessionId, basicTemplateId, null);
+
+        assertThat(missing).containsExactly("gender_at_birth");
+    }
+
+    @Test
+    void missingAnswerKeysIgnoresARequiredQuestionHiddenByVisibilityRule() {
+        createQuestion(questionService, basicTemplateId, "only_if_female", QuestionType.TEXT, 3,
+                null, objectMapper.readTree("{\"required\":true}"),
+                objectMapper.readTree("{\"==\":[{\"var\":\"gender_at_birth\"},\"FEMALE\"]}"));
+
+        UUID sessionId = startSession();
+        answer(sessionId, firstNameQuestionId, "\"Safiya\"");
+        answer(sessionId, genderQuestionId, "\"MALE\"");
+        // only_if_female is required but hidden (gender_at_birth == MALE) and left unanswered
+
+        List<String> missing = missingAnswerKeysFor(sessionId, basicTemplateId, null);
+
+        assertThat(missing).doesNotContain("only_if_female");
+    }
+
+    private List<String> missingAnswerKeysFor(UUID sessionId, UUID templateId, UUID familyMemberId) {
+        QuestionnaireSession session = sessionRepository.findById(sessionId).orElseThrow();
+        Template template = templateRepository.findById(templateId).orElseThrow();
+        return assessmentService.missingAnswerKeys(session, template, assessmentService.resolveSubject(session, familyMemberId));
     }
 
     @Test
@@ -299,5 +393,38 @@ class AssessmentFlowIntegrationTest {
         assertThatThrownBy(() -> answerAsFamilyMember(sessionId, otherSessionsMother.id(),
                 familyMemberFirstNameQuestionId, "\"Spoofed\""))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void deletingASessionRemovesItsFamilyMembersAndAnswersAndPerson() {
+        UUID sessionId = startSession();
+        answer(sessionId, firstNameQuestionId, "\"Safiya\"");
+        FamilyMemberResponse mother = familyMemberService.create(sessionId,
+                new FamilyMemberCreateRequest(RelationshipType.MOTHER, MaternalPaternalSideType.MATERNAL));
+        answerAsFamilyMember(sessionId, mother.id(), familyMemberFirstNameQuestionId, "\"MotherName\"");
+        UUID personId = sessionRepository.findById(sessionId).orElseThrow().getPerson().getId();
+
+        assessmentService.deleteSession(sessionId);
+        // deleteSession deletes via raw JDBC (see its own comment for why), so the session/person
+        // entities this test already loaded above are still sitting in this transaction's
+        // persistence context as stale managed objects - without clearing it, status(sessionId)
+        // below would be served from that in-memory cache instead of actually re-querying Postgres,
+        // and would wrongly appear to still find the (really-deleted) row.
+        entityManager.clear();
+
+        assertThatThrownBy(() -> assessmentService.status(sessionId)).isInstanceOf(ResourceNotFoundException.class);
+        assertThat(familyMemberRepository.findAllByProbandIdOrderByCreatedAtAsc(personId)).isEmpty();
+        assertThat(personRepository.findById(personId)).isEmpty();
+        assertThat(sessions().stream().anyMatch(s -> s.sessionId().equals(sessionId))).isFalse();
+    }
+
+    @Test
+    void deletingAnAlreadyNonexistentSessionThrows() {
+        assertThatThrownBy(() -> assessmentService.deleteSession(UUID.randomUUID()))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    private List<SessionSummaryResponse> sessions() {
+        return assessmentService.listSessions();
     }
 }

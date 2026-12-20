@@ -1,0 +1,102 @@
+databaseChangeLog:
+  - changeSet:
+      id: 031-add-performance-indexes
+      author: safiya
+      comment: >
+        Missing indexes on FK columns used by queries added for the concurrency/CRUD/relationship/
+        export work in this pass - most directly, the new donor-check queries
+        (existsByParticipantPersonIdAndParticipantRoleIn/existsByParticipantFamilyMemberIdAndParticipantRoleIn)
+        filter on assisted_reproduction_participant's participant columns with no index to use.
+        Low risk at current data scale; a real gap if session/family-tree size grows.
+      changes:
+        - createIndex:
+            indexName: idx_assisted_reproduction_participant_person_id
+            tableName: assisted_reproduction_participant
+            columns:
+              - column:
+                  name: participant_person_id
+        - createIndex:
+            indexName: idx_assisted_reproduction_participant_family_member_id
+            tableName: assisted_reproduction_participant
+            columns:
+              - column:
+                  name: participant_family_member_id
+        - createIndex:
+            indexName: idx_twinship_member_person_id
+            tableName: twinship_member
+            columns:
+              - column:
+                  name: person_id
+        - createIndex:
+            indexName: idx_twinship_member_family_member_id
+            tableName: twinship_member
+            columns:
+              - column:
+                  name: family_member_id
+        - createIndex:
+            indexName: idx_adoption_parent_parent_person_id
+            tableName: adoption_parent
+            columns:
+              - column:
+                  name: parent_person_id
+        - createIndex:
+            indexName: idx_adoption_parent_parent_family_member_id
+            tableName: adoption_parent
+            columns:
+              - column:
+                  name: parent_family_member_id
+        - createIndex:
+            indexName: idx_partner_relationship_person_a_person_id
+            tableName: partner_relationship
+            columns:
+              - column:
+                  name: person_a_person_id
+        - createIndex:
+            indexName: idx_partner_relationship_person_a_family_member_id
+            tableName: partner_relationship
+            columns:
+              - column:
+                  name: person_a_family_member_id
+        - createIndex:
+            indexName: idx_partner_relationship_person_b_person_id
+            tableName: partner_relationship
+            columns:
+              - column:
+                  name: person_b_person_id
+        - createIndex:
+            indexName: idx_partner_relationship_person_b_family_member_id
+            tableName: partner_relationship
+            columns:
+              - column:
+                  name: person_b_family_member_id
+      rollback:
+        - dropIndex:
+            indexName: idx_assisted_reproduction_participant_person_id
+            tableName: assisted_reproduction_participant
+        - dropIndex:
+            indexName: idx_assisted_reproduction_participant_family_member_id
+            tableName: assisted_reproduction_participant
+        - dropIndex:
+            indexName: idx_twinship_member_person_id
+            tableName: twinship_member
+        - dropIndex:
+            indexName: idx_twinship_member_family_member_id
+            tableName: twinship_member
+        - dropIndex:
+            indexName: idx_adoption_parent_parent_person_id
+            tableName: adoption_parent
+        - dropIndex:
+            indexName: idx_adoption_parent_parent_family_member_id
+            tableName: adoption_parent
+        - dropIndex:
+            indexName: idx_partner_relationship_person_a_person_id
+            tableName: partner_relationship
+        - dropIndex:
+            indexName: idx_partner_relationship_person_a_family_member_id
+            tableName: partner_relationship
+        - dropIndex:
+            indexName: idx_partner_relationship_person_b_person_id
+            tableName: partner_relationship
+        - dropIndex:
+            indexName: idx_partner_relationship_person_b_family_member_id
+            tableName: partner_relationship

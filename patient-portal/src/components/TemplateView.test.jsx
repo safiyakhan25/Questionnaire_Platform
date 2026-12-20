@@ -32,7 +32,90 @@ it('carries the app brand heading in the sidebar, linking back to the session li
 
   renderTV({ sessionId: 's1', familyMemberId: null, subjectLabel: 'you', onCompleted: vi.fn(), onFamilyMemberPassEnded: vi.fn() });
 
-  expect(await screen.findByRole('link', { name: 'QuestionnairePlatform' })).toHaveAttribute('href', '/');
+  expect(await screen.findByRole('link', { name: 'QP' })).toHaveAttribute('href', '/');
+});
+
+it('collapses the sidebar to a green-band-free floating toggle/Describe/Pedigree Viewer, hiding the brand link and nav list until toggled back', async () => {
+  vi.spyOn(client, 'getCurrentTemplate').mockResolvedValue({ templateCode: 'DEMOGRAPHICS', completed: false, familyMemberId: null, questions: [] });
+
+  renderTV({ sessionId: 's1', familyMemberId: null, subjectLabel: 'you', onCompleted: vi.fn(), onFamilyMemberPassEnded: vi.fn() });
+
+  await screen.findByRole('link', { name: 'QP' });
+  expect(screen.getByText('Go back and edit')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Describe' })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /collapse sidebar/i }));
+
+  expect(screen.queryByRole('link', { name: 'QP' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Go back and edit')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Describe' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /describe yourself & family/i })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /pedigree viewer/i })).toBeInTheDocument();
+  const expandButton = screen.getByRole('button', { name: /expand sidebar/i });
+
+  fireEvent.click(expandButton);
+
+  expect(await screen.findByRole('link', { name: 'QP' })).toBeInTheDocument();
+  expect(screen.getByText('Go back and edit')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Describe' })).toBeInTheDocument();
+});
+
+it('shows a small "Describe" button in the sidebar, which opens a popup on click', async () => {
+  vi.spyOn(client, 'getCurrentTemplate').mockResolvedValue({
+    templateCode: 'DEMOGRAPHICS', templateId: 't1', completed: false, familyMemberId: null, questions: [],
+  });
+  localStorage.removeItem('qp_global_narrative_used_sidebar-open');
+
+  renderTV({ sessionId: 'sidebar-open', familyMemberId: null, subjectLabel: 'you', onCompleted: vi.fn(), onFamilyMemberPassEnded: vi.fn() });
+
+  const openButton = await screen.findByRole('button', { name: 'Describe' });
+  expect(screen.queryByLabelText(/your story/i)).not.toBeInTheDocument();
+
+  fireEvent.click(openButton);
+
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent(/describe yourself and your family in your own words/i);
+  expect(screen.getByLabelText(/your story/i)).toBeInTheDocument();
+});
+
+it('opens the sidebar\'s whole-family narrative popup on click, on every template, and hides the button for this session once a narrative is confirmed', async () => {
+  vi.spyOn(client, 'getCurrentTemplate').mockResolvedValue({
+    templateCode: 'DEMOGRAPHICS', templateId: 't1', completed: false, familyMemberId: null, questions: [],
+  });
+  vi.spyOn(client, 'narrativeExtraction').mockResolvedValue({
+    probandAnswers: [], familyMembers: [], unmatchedFragments: [], degraded: false, degradedReason: null,
+  });
+  vi.spyOn(client, 'narrativeConfirm').mockResolvedValue({ outcomes: [] });
+  localStorage.removeItem('qp_global_narrative_used_sidebar-1');
+
+  renderTV({ sessionId: 'sidebar-1', familyMemberId: null, subjectLabel: 'you', onCompleted: vi.fn(), onFamilyMemberPassEnded: vi.fn() });
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Describe' }));
+
+  const narrativeInput = await screen.findByLabelText(/your story/i);
+  fireEvent.change(narrativeInput, { target: { value: 'My mother is alive.' } });
+  fireEvent.click(screen.getByRole('button', { name: /^extract information$/i }));
+
+  expect(await screen.findByText(/review before saving/i)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /confirm and save/i }));
+
+  await waitFor(() => expect(screen.queryByLabelText(/your story/i)).not.toBeInTheDocument());
+  expect(screen.queryByRole('button', { name: 'Describe' })).not.toBeInTheDocument();
+  expect(localStorage.getItem('qp_global_narrative_used_sidebar-1')).toBe('true');
+});
+
+it('does not show the sidebar narrative button when this session already used it', async () => {
+  localStorage.setItem('qp_global_narrative_used_sidebar-2', 'true');
+  vi.spyOn(client, 'getCurrentTemplate').mockResolvedValue({
+    templateCode: 'DEMOGRAPHICS', completed: false, familyMemberId: null, questions: [],
+  });
+
+  renderTV({ sessionId: 'sidebar-2', familyMemberId: null, subjectLabel: 'you', onCompleted: vi.fn(), onFamilyMemberPassEnded: vi.fn() });
+
+  await screen.findByRole('link', { name: 'QP' });
+  expect(screen.queryByRole('button', { name: 'Describe' })).not.toBeInTheDocument();
+
+  localStorage.removeItem('qp_global_narrative_used_sidebar-2');
 });
 
 it('renders the questions from the fetched template', async () => {
@@ -44,6 +127,17 @@ it('renders the questions from the fetched template', async () => {
   renderTV({ sessionId: 's1', familyMemberId: null, subjectLabel: 'you', onCompleted: vi.fn(), onFamilyMemberPassEnded: vi.fn() });
 
   await waitFor(() => expect(screen.getByLabelText(/^First name/)).toBeInTheDocument());
+});
+
+it('shows the per-template narrative box (Ticket 8) below a guided template\'s own questions, collapsed by default', async () => {
+  vi.spyOn(client, 'getCurrentTemplate').mockResolvedValue({
+    templateCode: 'DEMOGRAPHICS', templateId: 't1', completed: false, familyMemberId: null,
+    questions: [{ id: 'q1', answerKey: 'first_name', text: 'First name', type: 'TEXT', options: null, validation: null, visible: true, value: null }],
+  });
+
+  renderTV({ sessionId: 's1', familyMemberId: null, subjectLabel: 'you', onCompleted: vi.fn(), onFamilyMemberPassEnded: vi.fn() });
+
+  expect(await screen.findByRole('button', { name: /describe this section/i })).toBeInTheDocument();
 });
 
 it('submits an answer and re-fetches the current template on a field change', async () => {

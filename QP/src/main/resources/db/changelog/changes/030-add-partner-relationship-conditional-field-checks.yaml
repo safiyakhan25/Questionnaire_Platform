@@ -1,0 +1,40 @@
+databaseChangeLog:
+  - changeSet:
+      id: 030-add-partner-relationship-conditional-field-checks
+      author: safiya
+      comment: >
+        DB-schema gap: unshown_children_count/consanguinity_degree/ended_year are each
+        conditionally required/valid depending on reproductive_status/consanguineous/
+        mating_line_type/relationship_status - previously enforced only in
+        PartnerRelationshipService.validateConditionalFields, not by the database itself (see that
+        changeset's own comment in 015-create-relationship-tables.yaml). Anything writing to this
+        table outside that service (a script, a future admin tool, a bug) could previously produce
+        an invalid combination the database would happily accept. These CHECK constraints mirror
+        validateConditionalFields exactly, so the database now refuses what the service already
+        refuses, not just what goes through it.
+      changes:
+        - sql:
+            sql: |
+              ALTER TABLE partner_relationship
+              ADD CONSTRAINT chk_partner_relationship_unshown_children_count
+              CHECK (
+                reproductive_status <> 'HAS_CHILDREN_NOT_SHOWN' OR unshown_children_count IS NOT NULL
+              );
+              ALTER TABLE partner_relationship
+              ADD CONSTRAINT chk_partner_relationship_consanguinity_degree
+              CHECK (
+                consanguineous IS NOT TRUE OR (consanguinity_degree IS NOT NULL AND btrim(consanguinity_degree) <> '')
+              );
+              ALTER TABLE partner_relationship
+              ADD CONSTRAINT chk_partner_relationship_ended_year
+              CHECK (
+                ended_year IS NULL
+                OR mating_line_type IN ('SEPARATED', 'DIVORCED', 'NO_LONGER_TOGETHER')
+                OR relationship_status IN ('SEPARATED', 'DIVORCED')
+              );
+      rollback:
+        - sql:
+            sql: |
+              ALTER TABLE partner_relationship DROP CONSTRAINT chk_partner_relationship_unshown_children_count;
+              ALTER TABLE partner_relationship DROP CONSTRAINT chk_partner_relationship_consanguinity_degree;
+              ALTER TABLE partner_relationship DROP CONSTRAINT chk_partner_relationship_ended_year;

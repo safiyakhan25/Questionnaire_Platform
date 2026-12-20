@@ -108,6 +108,17 @@ it('renders country_of_origin as a searchable multi-select instead of a checkbox
   expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
 });
 
+it('CHECKBOX shows a Required marker only once highlightMissing is on, and only while nothing is selected', () => {
+  const { rerender } = render(<QuestionField question={{ id: '3d', answerKey: 'ethnicity', text: 'Ethnicity', type: 'CHECKBOX', options: [{ label: 'A', value: 'A' }], validation: { required: true }, visible: true, value: null }} onChange={vi.fn()} />);
+  expect(screen.queryByText('Required')).not.toBeInTheDocument();
+
+  rerender(<QuestionField question={{ id: '3d', answerKey: 'ethnicity', text: 'Ethnicity', type: 'CHECKBOX', options: [{ label: 'A', value: 'A' }], validation: { required: true }, visible: true, value: null }} onChange={vi.fn()} highlightMissing />);
+  expect(screen.getByText('Required')).toBeInTheDocument();
+
+  rerender(<QuestionField question={{ id: '3d', answerKey: 'ethnicity', text: 'Ethnicity', type: 'CHECKBOX', options: [{ label: 'A', value: 'A' }], validation: { required: true }, visible: true, value: ['A'] }} onChange={vi.fn()} highlightMissing />);
+  expect(screen.queryByText('Required')).not.toBeInTheDocument();
+});
+
 it('does not render anything when visible is false', () => {
   const { container } = render(<QuestionField question={{ id: '4', answerKey: 'age', text: 'Age', type: 'NUMBER', options: null, validation: null, visible: false, value: null }} onChange={vi.fn()} />);
   expect(container).toBeEmptyDOMElement();

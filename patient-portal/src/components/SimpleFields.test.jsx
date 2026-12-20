@@ -51,3 +51,46 @@ it('DropdownField does not add the forcing class when not required', () => {
     options={[{ label: 'A+', value: 'A_POS' }]} onChange={vi.fn()} />);
   expect(container.querySelector('.mb-4 > div').className).not.toContain('[&_[data-label]>span]:block');
 });
+
+// Highlighting a required-but-empty field matters only once the patient has described this
+// template via text or voice at least once - not from the moment the template first loads, so it
+// stays off until highlightMissing is explicitly set, and even then only when required+empty.
+it('TextField shows a Required hint only once highlightMissing is on, and only when required and empty', () => {
+  const { rerender } = render(<TextField fieldId="q" label="First name" value={null} required validation={null} onChange={vi.fn()} />);
+  expect(screen.queryByText('Required')).not.toBeInTheDocument();
+
+  rerender(<TextField fieldId="q" label="First name" value={null} required validation={null} onChange={vi.fn()} highlightMissing />);
+  expect(screen.getByText('Required')).toBeInTheDocument();
+
+  rerender(<TextField fieldId="q" label="First name" value="Sarah" required validation={null} onChange={vi.fn()} highlightMissing />);
+  expect(screen.queryByText('Required')).not.toBeInTheDocument();
+
+  rerender(<TextField fieldId="q" label="First name" value={null} required={false} validation={null} onChange={vi.fn()} highlightMissing />);
+  expect(screen.queryByText('Required')).not.toBeInTheDocument();
+});
+
+it('NumberField shows a Required hint only when highlightMissing is on and the field is required and empty', () => {
+  render(<NumberField fieldId="q" label="Age" value={null} required validation={null} onChange={vi.fn()} />);
+  expect(screen.queryByText('Required')).not.toBeInTheDocument();
+
+  render(<NumberField fieldId="q" label="Age" value={null} required validation={null} onChange={vi.fn()} highlightMissing />);
+  expect(screen.getByText('Required')).toBeInTheDocument();
+});
+
+it('DateField shows a Required hint only when highlightMissing is on and the field is required and empty', () => {
+  render(<DateField fieldId="q" label="Date of birth" value={null} required onChange={vi.fn()} />);
+  expect(screen.queryByText('Required')).not.toBeInTheDocument();
+
+  render(<DateField fieldId="q" label="Date of birth" value={null} required onChange={vi.fn()} highlightMissing />);
+  expect(screen.getByText('Required')).toBeInTheDocument();
+});
+
+it('DropdownField shows a Required hint only when highlightMissing is on and the field is required and empty', () => {
+  render(<DropdownField fieldId="q" label="Blood type" value={null} required
+    options={[{ label: 'A+', value: 'A_POS' }]} onChange={vi.fn()} />);
+  expect(screen.queryByText('Required')).not.toBeInTheDocument();
+
+  render(<DropdownField fieldId="q" label="Blood type" value={null} required
+    options={[{ label: 'A+', value: 'A_POS' }]} onChange={vi.fn()} highlightMissing />);
+  expect(screen.getByText('Required')).toBeInTheDocument();
+});

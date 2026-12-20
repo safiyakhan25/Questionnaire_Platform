@@ -1,0 +1,20 @@
+databaseChangeLog:
+  - changeSet:
+      id: 032-add-disease-catalog-priority
+      author: safiya
+      comment: >
+        Admin-settable rendering priority for DISEASE_CATALOG entries (lower number = higher
+        priority, nullable). Backs the top-4-by-priority selection PedigreeExportService.
+        buildDiseaseCatalog now uses for the document-level quadrant legend, replacing the old
+        first-4-encountered rule.
+      changes:
+        - addColumn:
+            tableName: disease_catalog
+            columns:
+              - column:
+                  name: priority
+                  type: INTEGER
+      rollback:
+        - dropColumn:
+            tableName: disease_catalog
+            columnName: priority

@@ -15,4 +15,6 @@ public interface DiseaseRepository extends JpaRepository<Disease, UUID> {
     void deleteAllByPersonId(UUID personId);
 
     void deleteAllByFamilyMemberId(UUID familyMemberId);
+
+    boolean existsByDiseaseCatalogId(UUID diseaseCatalogId);
 }

@@ -308,8 +308,13 @@ class PedigreeExportServiceTest {
     }
 
     private DiseaseCatalog createDiseaseCatalog(String name) {
+        return createDiseaseCatalog(name, null);
+    }
+
+    private DiseaseCatalog createDiseaseCatalog(String name, Integer priority) {
         DiseaseCatalog catalog = new DiseaseCatalog();
         catalog.setName(name);
+        catalog.setPriority(priority);
         LocalDateTime now = LocalDateTime.now();
         catalog.setCreatedAt(now);
         catalog.setUpdatedAt(now);
@@ -403,6 +408,32 @@ class PedigreeExportServiceTest {
         JsonNode ethan = findByName(document.path("individuals"), "Ethan Test");
         assertThat(ethan.path("conditions").get(0).path("diseaseRefId").isNull()).isTrue();
         assertThat(ethan.path("conditions").get(0).path("code").path("id").asString()).isEqualTo("C50.9");
+    }
+
+    // DB/export gap closed: >4 distinct diseases used to cap at whichever 4 were encountered first
+    // (individual iteration order), with no way for an admin to say which diseases actually matter
+    // most for this pedigree's legend. A later-encountered, admin-prioritized disease must now
+    // displace an earlier-encountered, unprioritized one.
+    @Test
+    void documentLevelDiseaseCatalogPicksTheTopFourByPriorityNotFirstEncountered() {
+        addDisease(probandId, null, createDiseaseCatalog("Unprioritized A"), null, null, DiseaseStatusType.REPORTED);
+        addDisease(null, motherId, createDiseaseCatalog("Unprioritized B"), null, null, DiseaseStatusType.REPORTED);
+        addDisease(null, fatherId, createDiseaseCatalog("Unprioritized C"), null, null, DiseaseStatusType.REPORTED);
+        addDisease(null, siblingId, createDiseaseCatalog("Unprioritized D"), null, null, DiseaseStatusType.REPORTED);
+        // Encountered last, but explicitly prioritized - must still make the cut over Unprioritized D.
+        addDisease(null, halfSiblingId, createDiseaseCatalog("High Priority Disease", 1), null, null, DiseaseStatusType.REPORTED);
+
+        JsonNode document = pedigreeExportService.export(sessionId);
+
+        assertThat(document.path("diseases").valueStream().map(d -> d.path("name").asString()))
+                .containsExactly("High Priority Disease", "Unprioritized A", "Unprioritized B", "Unprioritized C");
+
+        // Liam (siblingId, "Unprioritized D") is the one bumped out - Ethan (halfSiblingId) is the
+        // one carrying the high-priority disease, so his condition DOES get a diseaseRefId now.
+        JsonNode liam = findByName(document.path("individuals"), "Liam Test");
+        assertThat(liam.path("conditions").get(0).path("diseaseRefId").isNull()).isTrue();
+        JsonNode ethan = findByName(document.path("individuals"), "Ethan Test");
+        assertThat(ethan.path("conditions").get(0).path("diseaseRefId").asInt()).isEqualTo(1);
     }
 
     @Test
@@ -532,5 +563,9 @@ class PedigreeExportServiceTest {
         assertThat(noah.path("assistedReproduction").path("type").asString()).isEqualTo("ivf");
         assertThat(noah.path("assistedReproduction").path("anonymous").asBoolean()).isFalse();
         assertThat(noah.path("assistedReproduction").path("eggDonorId").asInt()).isEqualTo(donor.path("id").asInt());
+        // Export-logic gap: donor used to be hardcoded false for every individual - the donor
+        // themselves must now show donor=true, and the person they donated to must stay false.
+        assertThat(donor.path("donor").asBoolean()).isTrue();
+        assertThat(noah.path("donor").asBoolean()).isFalse();
     }
 }

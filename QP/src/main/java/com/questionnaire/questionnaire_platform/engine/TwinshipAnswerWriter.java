@@ -23,9 +23,9 @@ import java.util.UUID;
 // Maps to individual.twinship (pedigree_schema.json) - a twin GROUP, not a pairwise link (see
 // Twinship.java). Value shape: null (not part of a twin group), or
 // {"twinType": "MONOZYGOTIC", "coTwinFamilyMemberIds": ["<uuid>", ...]}. coTwinFamilyMemberIds are
-// resolved directly against FamilyMemberRepository - unlike FamilyMemberService.create's scopeId,
-// this does NOT validate they belong to the same session's proband; that scoping gap is a known
-// limitation of this first pass, not a deliberate design choice.
+// resolved against FamilyMemberRepository and validated against the subject's own proband, the same
+// scoping FamilyMemberService.create's scopeId already enforces - a coTwin from a different
+// session's family tree is rejected rather than silently linked.
 @Component
 @RequiredArgsConstructor
 public class TwinshipAnswerWriter {
@@ -62,9 +62,9 @@ public class TwinshipAnswerWriter {
     }
 
     private void joinOrCreateGroup(Person subjectPerson, FamilyMember subjectFamilyMember, Entry entry) {
+        Person proband = subjectPerson != null ? subjectPerson : subjectFamilyMember.getProband();
         Twinship twinship = findExistingGroupAmong(entry.coTwinFamilyMemberIds())
                 .orElseGet(() -> {
-                    Person proband = subjectPerson != null ? subjectPerson : subjectFamilyMember.getProband();
                     Twinship created = new Twinship();
                     created.setProband(proband);
                     created.setTwinType(entry.twinType());
@@ -79,6 +79,10 @@ public class TwinshipAnswerWriter {
             FamilyMember coTwin = familyMemberRepository.findById(coTwinId)
                     .orElseThrow(() -> new InvalidAnswerException(
                             "'" + ANSWER_KEY + "' references an unknown family member: " + coTwinId));
+            if (!coTwin.getProband().getId().equals(proband.getId())) {
+                throw new InvalidAnswerException(
+                        "'" + ANSWER_KEY + "' references a family member from a different session: " + coTwinId);
+            }
             addMemberIfMissing(twinship, null, coTwin);
         }
     }

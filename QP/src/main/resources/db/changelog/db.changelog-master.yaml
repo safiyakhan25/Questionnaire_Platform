@@ -57,3 +57,13 @@ databaseChangeLog:
       file: db/changelog/changes/028-fix-pedigree-data-model-discrepancies.yaml
   - include:
       file: db/changelog/changes/029-add-field-config-to-question.yaml
+  - include:
+      file: db/changelog/changes/030-add-partner-relationship-conditional-field-checks.yaml
+  - include:
+      file: db/changelog/changes/031-add-performance-indexes.yaml
+  - include:
+      file: db/changelog/changes/032-add-disease-catalog-priority.yaml
+  - include:
+      file: db/changelog/changes/033-seed-phase2-family-tree-content.yaml
+  - include:
+      file: db/changelog/changes/034-personal-details-before-family-members.yaml

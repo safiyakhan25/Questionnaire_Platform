@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Input } from './base/input/input';
 import { Label } from './base/input/label';
+import { HintText } from './base/input/hint-text';
 import { NativeSelect } from './base/select/select-native';
 
 // RequiredMark kept for CHECKBOX's own fieldset legend in QuestionField.jsx, which has no
@@ -28,8 +29,16 @@ export function useSyncedValue(externalValue) {
   return [localValue, setLocalValue, inputRef];
 }
 
-export function TextField({ fieldId, label, value, required, validation, onChange }) {
+// A required question with no recorded answer yet is flagged with Input's own invalid styling (red
+// ring + hint) rather than a bespoke highlight - gated on highlightMissing so it only kicks in once
+// the patient has described this template (via text or voice) at least once, not from first load.
+function missingHint(highlightMissing, required, value) {
+  return highlightMissing && required && (value === null || value === undefined || value === '');
+}
+
+export function TextField({ fieldId, label, value, required, validation, onChange, highlightMissing }) {
   const [localValue, setLocalValue, inputRef] = useSyncedValue(value);
+  const missing = missingHint(highlightMissing, required, value);
   return (
     <div className="mb-4">
       <Input
@@ -37,6 +46,8 @@ export function TextField({ fieldId, label, value, required, validation, onChang
         id={fieldId}
         label={label}
         isRequired={required}
+        isInvalid={missing}
+        hint={missing ? 'Required' : undefined}
         value={localValue}
         pattern={validation?.pattern}
         maxLength={validation?.maxLength}
@@ -50,8 +61,9 @@ export function TextField({ fieldId, label, value, required, validation, onChang
   );
 }
 
-export function NumberField({ fieldId, label, value, required, validation, onChange }) {
+export function NumberField({ fieldId, label, value, required, validation, onChange, highlightMissing }) {
   const [localValue, setLocalValue, inputRef] = useSyncedValue(value);
+  const missing = missingHint(highlightMissing, required, value);
   return (
     <div className="mb-4">
       <Input
@@ -60,6 +72,8 @@ export function NumberField({ fieldId, label, value, required, validation, onCha
         type="number"
         label={label}
         isRequired={required}
+        isInvalid={missing}
+        hint={missing ? 'Required' : undefined}
         value={localValue}
         min={validation?.min}
         max={validation?.max}
@@ -79,8 +93,9 @@ export function NumberField({ fieldId, label, value, required, validation, onCha
 // ISO string this whole app stores and passes to calculateAge() - deferred rather than taking that
 // on inside what's meant to be a re-skin. Styled with the same ring/bg/radius tokens Input uses so
 // it still reads as part of the same design system.
-export function DateField({ fieldId, label, value, required, onChange }) {
+export function DateField({ fieldId, label, value, required, onChange, highlightMissing }) {
   const [localValue, setLocalValue, inputRef] = useSyncedValue(value);
+  const missing = missingHint(highlightMissing, required, value);
   return (
     <div className="mb-4">
       {label && (
@@ -94,27 +109,34 @@ export function DateField({ fieldId, label, value, required, onChange }) {
         type="date"
         value={localValue}
         aria-required={required}
+        aria-invalid={missing}
         onChange={(e) => {
           setLocalValue(e.target.value);
           onChange(e.target.value);
         }}
-        className="w-full rounded-lg bg-primary px-3 py-2 text-md text-primary shadow-xs ring-1 ring-primary ring-inset outline-hidden focus-visible:ring-2 focus-visible:ring-brand"
+        className={`w-full rounded-lg bg-primary px-3 py-2 text-md text-primary shadow-xs ring-1 ring-inset outline-hidden focus-visible:ring-2 focus-visible:ring-brand ${missing ? 'ring-error_subtle' : 'ring-primary'}`}
       />
+      {missing && <HintText isInvalid size="sm" className="mt-1.5">Required</HintText>}
     </div>
   );
 }
 
-export function DropdownField({ fieldId, label, value, required, options, onChange }) {
+export function DropdownField({ fieldId, label, value, required, options, onChange, highlightMissing }) {
+  const missing = missingHint(highlightMissing, required, value);
   return (
     <div className="mb-4">
       {/* NativeSelect's own vendored <Label> call never passes isRequired through, so its asterisk
           is gated on a `group-required:` ancestor that doesn't exist here - force it visible
-          ourselves rather than edit the vendored file. */}
+          ourselves rather than edit the vendored file. Its own hint text has no isInvalid styling
+          either, so "Required" renders in the vendored component's plain tertiary color - the red
+          ring on the select itself is still the primary signal. */}
       <NativeSelect
         id={fieldId}
         label={label}
         required={required}
+        hint={missing ? 'Required' : undefined}
         className={required ? '[&_[data-label]>span]:block' : undefined}
+        selectClassName={missing ? 'ring-error_subtle' : undefined}
         value={value ?? ''}
         options={[{ label: 'Select...', value: '', disabled: true }, ...(options ?? [])]}
         onChange={(e) => {

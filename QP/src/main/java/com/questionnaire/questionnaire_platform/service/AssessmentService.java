@@ -3,10 +3,14 @@ package com.questionnaire.questionnaire_platform.service;
 import com.questionnaire.questionnaire_platform.dto.AnswerSubmitRequest;
 import com.questionnaire.questionnaire_platform.dto.AssessmentStartRequest;
 import com.questionnaire.questionnaire_platform.dto.CurrentTemplateResponse;
+import com.questionnaire.questionnaire_platform.dto.FamilyMemberResponse;
 import com.questionnaire.questionnaire_platform.dto.QuestionAnswerView;
 import com.questionnaire.questionnaire_platform.dto.QuestionResponseView;
+import com.questionnaire.questionnaire_platform.dto.RemainingItemsResponse;
+import com.questionnaire.questionnaire_platform.dto.RemainingQuestionView;
 import com.questionnaire.questionnaire_platform.dto.SessionStatusResponse;
 import com.questionnaire.questionnaire_platform.dto.SessionSummaryResponse;
+import com.questionnaire.questionnaire_platform.dto.SubjectRemainingItems;
 import com.questionnaire.questionnaire_platform.dto.VisitedTemplateResponse;
 import com.questionnaire.questionnaire_platform.engine.AdoptionAnswerWriter;
 import com.questionnaire.questionnaire_platform.engine.AnswerValidator;
@@ -35,6 +39,7 @@ import com.questionnaire.questionnaire_platform.exception.InvalidAnswerException
 import com.questionnaire.questionnaire_platform.exception.ResourceInUseException;
 import com.questionnaire.questionnaire_platform.exception.ResourceNotFoundException;
 import com.questionnaire.questionnaire_platform.exception.TemplateIncompleteException;
+import com.questionnaire.questionnaire_platform.repository.FamilyMemberRepository;
 import com.questionnaire.questionnaire_platform.repository.PersonRepository;
 import com.questionnaire.questionnaire_platform.repository.QuestionRepository;
 import com.questionnaire.questionnaire_platform.repository.QuestionResponseRepository;
@@ -42,7 +47,10 @@ import com.questionnaire.questionnaire_platform.repository.QuestionnaireSessionR
 import com.questionnaire.questionnaire_platform.repository.TemplateRepository;
 import com.questionnaire.questionnaire_platform.repository.WorkflowRepository;
 import com.questionnaire.questionnaire_platform.util.JsonColumnMapper;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
@@ -75,6 +83,8 @@ public class AssessmentService {
 
     private final QuestionnaireSessionRepository sessionRepository;
     private final PersonRepository personRepository;
+    private final EntityManager entityManager;
+    private final JdbcTemplate jdbcTemplate;
     private final WorkflowRepository workflowRepository;
     private final TemplateRepository templateRepository;
     private final QuestionRepository questionRepository;
@@ -93,6 +103,7 @@ public class AssessmentService {
     private final PregnancyOutcomeAnswerWriter pregnancyOutcomeAnswerWriter;
     private final AssistedReproductionAnswerWriter assistedReproductionAnswerWriter;
     private final FamilyMemberService familyMemberService;
+    private final FamilyMemberRepository familyMemberRepository;
     private final JsonColumnMapper jsonColumnMapper;
 
     @Transactional
@@ -168,10 +179,36 @@ public class AssessmentService {
                             + currentTemplate.getCode() + "'");
         }
 
-        // FR-15: validated before anything is persisted or written to a business entity.
-        answerValidator.validate(question, request.value());
+        return writeAnswer(session, subject, question, request.value());
+    }
 
-        AnswerType answerType = deriveAnswerType(request.value());
+    // Phase 2 Ticket 6: a confirmed narrative answer may belong to a template this subject's own
+    // guided walk hasn't reached yet - the whole-family narrative (Ticket 4/7) can describe facts
+    // spanning many templates in one go, out of the strict forward-march order submitAnswer
+    // enforces above. Unlike submitAnswer, this never requires the subject to already be
+    // positioned at the question's own template: it moves their position there directly first
+    // (the same bookmark advancePosition() already maintains for the guided walk), so the normal
+    // guided flow and remaining-items navigation both see this template as reached afterward.
+    // Used only by NarrativeConfirmationService - never exposed as its own public endpoint.
+    @Transactional
+    public QuestionResponseView submitConfirmedAnswer(UUID sessionId, UUID familyMemberId, UUID questionId, JsonNode value) {
+        QuestionnaireSession session = findSessionOrThrow(sessionId);
+        requireInProgress(session);
+        Question question = questionRepository.findById(questionId)
+                .orElseThrow(() -> new ResourceNotFoundException("Question " + questionId + " not found"));
+        Subject subject = resolveSubject(session, familyMemberId);
+        advancePosition(session, subject, question.getTemplate());
+        return writeAnswer(session, subject, question, value);
+    }
+
+    // Shared by submitAnswer (position already verified against the subject's current template)
+    // and submitConfirmedAnswer (position just forced to match) - everything from FR-15 validation
+    // through FR-9's downstream-invalidation cascade is identical either way.
+    private QuestionResponseView writeAnswer(QuestionnaireSession session, Subject subject, Question question, JsonNode value) {
+        // FR-15: validated before anything is persisted or written to a business entity.
+        answerValidator.validate(question, value);
+
+        AnswerType answerType = deriveAnswerType(value);
 
         QuestionResponse response = new QuestionResponse();
         response.setSession(session);
@@ -179,16 +216,37 @@ public class AssessmentService {
         response.setTemplate(question.getTemplate());
         response.setAnswerKey(question.getAnswerKey());
         response.setAnswerType(answerType);
-        response.setAnswerValue(jsonColumnMapper.write(request.value()));
+        response.setAnswerValue(jsonColumnMapper.write(value));
         response.setCreatedAt(LocalDateTime.now());
 
+        // Locks the subject's row for the rest of this transaction before writing any of its
+        // fields - a concurrent submitAnswer for the same subject (e.g. tabbing between fields
+        // faster than a round trip) now blocks here until this transaction commits, instead of
+        // racing on a stale read and silently reverting this answer's field on commit. A plain
+        // re-find() isn't enough: resolveSubject() above already initialized this same entity
+        // earlier in this transaction (e.g. to build `facts` for rule evaluation), so Hibernate's
+        // identity map would just hand back that already-loaded, now-stale instance without
+        // re-reading it - entityManager.refresh(..., PESSIMISTIC_WRITE) forces both the lock
+        // acquisition AND a re-read of whatever the row holds right now.
+        //
+        // flush() first is essential, not optional: refresh() discards ANY unflushed in-memory
+        // change on the entity, including one made earlier THIS SAME transaction (e.g. two
+        // submitAnswer calls sharing one @Transactional test, or any other caller that batches
+        // several answers in one transaction) - without flushing first, this answer would silently
+        // erase the previous one instead of the concurrent writer it's actually meant to guard
+        // against. flush() makes our own prior edit visible to the upcoming refresh() (same
+        // transaction, so it's always a read of our own write) before that re-read runs.
+        entityManager.flush();
         if (subject.familyMember() != null) {
-            response.setRelationshipInstance(subject.familyMember());
-            applyAnswerToSubject(null, subject.familyMember(), question.getAnswerKey(), request.value());
-            subject.familyMember().setUpdatedAt(LocalDateTime.now());
+            FamilyMember familyMember = subject.familyMember();
+            entityManager.refresh(familyMember, LockModeType.PESSIMISTIC_WRITE);
+            response.setRelationshipInstance(familyMember);
+            applyAnswerToSubject(null, familyMember, question.getAnswerKey(), value);
+            familyMember.setUpdatedAt(LocalDateTime.now());
         } else {
             Person person = session.getPerson();
-            applyAnswerToSubject(person, null, question.getAnswerKey(), request.value());
+            entityManager.refresh(person, LockModeType.PESSIMISTIC_WRITE);
+            applyAnswerToSubject(person, null, question.getAnswerKey(), value);
             person.setUpdatedAt(LocalDateTime.now());
         }
 
@@ -250,6 +308,49 @@ public class AssessmentService {
                 .toList();
     }
 
+    // CRUD gap: a session, once created, had no way to be removed through the API at all - the
+    // only path was raw SQL by hand, re-deriving this exact FK order from information_schema every
+    // time. Plain JDBC rather than JPA on purpose: nothing in this codebase maps the ~15 dependent
+    // tables (disease, mutation, twinship(_member), adoption(_parent), assisted_reproduction
+    // (_participant), gender_transition, parent_child/partner_relationship, family_member_role,
+    // question_response) as JPA associations, so there's no entity graph for Hibernate to cascade
+    // through - this mirrors the same dependency order a `\d+` of each table confirms today.
+    @Transactional
+    public void deleteSession(UUID sessionId) {
+        QuestionnaireSession session = findSessionOrThrow(sessionId);
+        UUID personId = session.getPerson().getId();
+
+        jdbcTemplate.update("DELETE FROM twinship_member WHERE person_id = ? OR family_member_id IN " +
+                "(SELECT id FROM family_member WHERE proband_id = ?)", personId, personId);
+        jdbcTemplate.update("DELETE FROM adoption_parent WHERE parent_person_id = ? OR parent_family_member_id IN " +
+                "(SELECT id FROM family_member WHERE proband_id = ?)", personId, personId);
+        jdbcTemplate.update("DELETE FROM assisted_reproduction_participant WHERE participant_person_id = ? " +
+                "OR participant_family_member_id IN (SELECT id FROM family_member WHERE proband_id = ?)", personId, personId);
+
+        jdbcTemplate.update("DELETE FROM twinship WHERE proband_id = ?", personId);
+        jdbcTemplate.update("DELETE FROM adoption WHERE proband_id = ?", personId);
+        jdbcTemplate.update("DELETE FROM assisted_reproduction WHERE proband_id = ?", personId);
+        jdbcTemplate.update("DELETE FROM pregnancy_outcome WHERE family_member_id IN " +
+                "(SELECT id FROM family_member WHERE proband_id = ?)", personId);
+        jdbcTemplate.update("DELETE FROM disease WHERE person_id = ? OR family_member_id IN " +
+                "(SELECT id FROM family_member WHERE proband_id = ?)", personId, personId);
+        jdbcTemplate.update("DELETE FROM mutation WHERE person_id = ? OR family_member_id IN " +
+                "(SELECT id FROM family_member WHERE proband_id = ?)", personId, personId);
+        jdbcTemplate.update("DELETE FROM gender_transition WHERE person_id = ? OR family_member_id IN " +
+                "(SELECT id FROM family_member WHERE proband_id = ?)", personId, personId);
+
+        jdbcTemplate.update("DELETE FROM question_response WHERE session_id = ?", sessionId);
+        jdbcTemplate.update("DELETE FROM family_member_role WHERE scope_person_id = ? OR family_member_id IN " +
+                "(SELECT id FROM family_member WHERE proband_id = ?) OR scope_family_member_id IN " +
+                "(SELECT id FROM family_member WHERE proband_id = ?)", personId, personId, personId);
+        jdbcTemplate.update("DELETE FROM parent_child_relationship WHERE proband_id = ?", personId);
+        jdbcTemplate.update("DELETE FROM partner_relationship WHERE proband_id = ?", personId);
+
+        jdbcTemplate.update("DELETE FROM family_member WHERE proband_id = ?", personId);
+        jdbcTemplate.update("DELETE FROM questionnaire_session WHERE session_id = ?", sessionId);
+        jdbcTemplate.update("DELETE FROM person WHERE id = ?", personId);
+    }
+
     private String displayName(Person person) {
         String firstName = person.getFirstName();
         String lastName = person.getLastName();
@@ -273,6 +374,70 @@ public class AssessmentService {
                 .toList();
     }
 
+    // "Remaining questions" (Phase 2, Ticket 1): a full, position-independent scan of every
+    // template applicable to each subject (the proband, plus every family member), listing every
+    // currently-visible, unanswered question - mandatory and optional alike - regardless of
+    // whether that subject's own pass has reached it yet. A family member whose pass hasn't
+    // started (currentTemplate == null) still gets their first applicable template's questions
+    // listed, since this never consults position at all.
+    public RemainingItemsResponse remainingItems(UUID sessionId) {
+        QuestionnaireSession session = findSessionOrThrow(sessionId);
+        List<SubjectRemainingItems> subjects = new ArrayList<>();
+
+        subjects.add(remainingForSubject(session, null, "You"));
+        for (FamilyMemberResponse member : familyMemberService.getAll(sessionId)) {
+            subjects.add(remainingForSubject(session, member.id(), subjectLabelFor(member)));
+        }
+        return new RemainingItemsResponse(subjects);
+    }
+
+    private SubjectRemainingItems remainingForSubject(QuestionnaireSession session, UUID familyMemberId, String label) {
+        Subject subject = resolveSubject(session, familyMemberId);
+        List<Template> applicable = applicableTemplatesInOrder(familyMemberId != null).stream()
+                .filter(template -> template.getTemplateRule() == null || ruleEngine.evaluate(template.getTemplateRule(), subject.facts()))
+                .toList();
+
+        List<RemainingQuestionView> remaining = new ArrayList<>();
+        int totalMandatory = 0;
+        int answeredMandatory = 0;
+
+        for (Template template : applicable) {
+            for (QuestionEvaluation evaluation : evaluateQuestions(session, template, subject)) {
+                Question question = evaluation.question();
+                if (evaluation.required()) {
+                    totalMandatory++;
+                    if (evaluation.answered()) {
+                        answeredMandatory++;
+                    }
+                }
+                if (!evaluation.answered()) {
+                    remaining.add(new RemainingQuestionView(template.getId(), template.getCode(), template.getName(),
+                            question.getId(), question.getAnswerKey(), question.getText(), evaluation.required()));
+                }
+            }
+        }
+
+        Integer completionPercentage = totalMandatory == 0 ? null
+                : (int) Math.round(100.0 * answeredMandatory / totalMandatory);
+
+        return new SubjectRemainingItems(familyMemberId, label, remaining, answeredMandatory, totalMandatory, completionPercentage);
+    }
+
+    // Falls back to the member's relationship type (e.g. "Unnamed - added 2026-12-15 (BROTHER)")
+    // when narrative extraction hasn't filled in a name - several "Unnamed" family members in the
+    // same list are otherwise indistinguishable (Remaining Questions' "Go" link for one is easy to
+    // mistake for another, silently attaching an answer to the wrong person).
+    private String subjectLabelFor(FamilyMemberResponse member) {
+        String firstName = member.firstName();
+        String lastName = member.lastName();
+        String fullName = ((firstName == null ? "" : firstName) + " " + (lastName == null ? "" : lastName)).trim();
+        if (!fullName.isEmpty()) {
+            return fullName;
+        }
+        String placeholder = "Unnamed - added " + member.createdAt().toLocalDate();
+        return member.roles().isEmpty() ? placeholder : placeholder + " (" + member.roles().get(0).relationshipType() + ")";
+    }
+
     // --- previous/forward navigation and editing (FR-8, FR-9) -------------------------------
 
     // FR-8.1/8.2: the named subject's actual answered path - never display_order, never
@@ -293,7 +458,8 @@ public class AssessmentService {
                 .map(row -> {
                     Template template = templateRepository.findById(row.templateId())
                             .orElseThrow(() -> new ResourceNotFoundException("Template " + row.templateId() + " not found"));
-                    return new VisitedTemplateResponse(template.getId(), template.getCode(), template.getName(), row.firstAnsweredAt());
+                    return new VisitedTemplateResponse(template.getId(), template.getCode(), template.getName(), row.firstAnsweredAt(),
+                            templateCompletionPercentage(session, template, subject));
                 })
                 .toList();
 
@@ -301,10 +467,29 @@ public class AssessmentService {
         Set<UUID> alreadyIncluded = answered.stream().map(VisitedTemplateResponse::templateId).collect(Collectors.toSet());
         for (Template template : zeroQuestionTemplates(subject.familyMember() != null)) {
             if (alreadyIncluded.add(template.getId())) {
-                result.add(new VisitedTemplateResponse(template.getId(), template.getCode(), template.getName(), null));
+                result.add(new VisitedTemplateResponse(template.getId(), template.getCode(), template.getName(), null,
+                        templateCompletionPercentage(session, template, subject)));
             }
         }
         return result;
+    }
+
+    // Same mandatory-answered/mandatory-total ratio remainingForSubject() computes across a whole
+    // subject's walk, scoped down to just this one template - lets the sidebar show each visited
+    // template's own fill level (e.g. "Demographics - 60%") rather than only one aggregate number
+    // for the whole subject.
+    private Integer templateCompletionPercentage(QuestionnaireSession session, Template template, Subject subject) {
+        int totalMandatory = 0;
+        int answeredMandatory = 0;
+        for (QuestionEvaluation evaluation : evaluateQuestions(session, template, subject)) {
+            if (evaluation.required()) {
+                totalMandatory++;
+                if (evaluation.answered()) {
+                    answeredMandatory++;
+                }
+            }
+        }
+        return totalMandatory == 0 ? null : (int) Math.round(100.0 * answeredMandatory / totalMandatory);
     }
 
     // Every template applicable to the given subject that has no QUESTION rows at all - see
@@ -551,7 +736,7 @@ public class AssessmentService {
     // filtered to those applicable to the given subject - PROBAND_ONLY+BOTH for the proband,
     // FAMILY_MEMBER_ONLY+BOTH for a family member's pass. Same flattened order the two-level
     // workflow/template hierarchy always implied; this is the one place that order is resolved.
-    private List<Template> applicableTemplatesInOrder(boolean forFamilyMember) {
+    List<Template> applicableTemplatesInOrder(boolean forFamilyMember) {
         List<Template> result = new ArrayList<>();
         for (Workflow workflow : workflowRepository.findAllByOrderByDisplayOrderAsc()) {
             for (Template template : templateRepository.findAllByWorkflowIdOrderByDisplayOrderAsc(workflow.getId())) {
@@ -595,11 +780,28 @@ public class AssessmentService {
         // edited it mid-session) falls back to scanning from the start rather than erroring.
         for (int i = currentIndex + 1; i < applicable.size(); i++) {
             Template candidate = applicable.get(i);
-            if (candidate.getTemplateRule() == null || ruleEngine.evaluate(candidate.getTemplateRule(), facts)) {
+            boolean ruleAllows = candidate.getTemplateRule() == null || ruleEngine.evaluate(candidate.getTemplateRule(), facts);
+            if (ruleAllows && !isBlankStop(candidate, facts)) {
                 return Optional.of(candidate);
             }
         }
         return Optional.empty();
+    }
+
+    // A template whose only question(s) all have a visibilityRule that evaluates false for this
+    // subject (e.g. "Gender Transition"/"Assisted Reproduction" gated on a yes/no answer the
+    // patient gave as "no") would otherwise still become `current` - landing the patient on a
+    // stop with nothing to fill in and no way forward but an unexplained extra "Next" click. A
+    // template with NO questions at all (e.g. the FAMILY_MEMBER_HUB virtual stop, rendered as its
+    // own page by the frontend) is deliberately NOT treated as blank here - zero questions is that
+    // template's normal shape, not a visibility gate hiding content it would otherwise show.
+    private boolean isBlankStop(Template candidate, Map<String, Object> facts) {
+        List<Question> questions = questionRepository.findAllByTemplateIdOrderByDisplayOrderAsc(candidate.getId());
+        if (questions.isEmpty()) {
+            return false;
+        }
+        return questions.stream().noneMatch(
+                q -> q.getVisibilityRule() == null || ruleEngine.evaluate(q.getVisibilityRule(), facts));
     }
 
     // FR-6: a template can't be completed (left via next-template) while any of its required,
@@ -608,7 +810,37 @@ public class AssessmentService {
     // template, so a question hidden from the subject can never block them - and a question that
     // only becomes required for a *different* subject never blocks someone else's pass either.
     private void validateTemplateCompletion(QuestionnaireSession session, Template template, Subject subject) {
-        List<String> missing = new ArrayList<>();
+        List<String> missing = missingAnswerKeys(session, template, subject);
+        if (!missing.isEmpty()) {
+            throw new TemplateIncompleteException(
+                    "Template '" + template.getCode() + "' cannot be completed - required question(s) unanswered: "
+                            + String.join(", ", missing));
+        }
+    }
+
+    // Package-private (not private) so RemainingItemsIntegrationTest and other tests in this
+    // package can call it directly - extracted out of validateTemplateCompletion so the
+    // remaining-items summary (Task 2) can reuse the exact same "required, visible, unanswered"
+    // logic without re-deriving it or throwing. Both this method and remainingForSubject() get
+    // that shared logic from evaluateQuestions() below - this one just filters its output down to
+    // the required-and-unanswered case validateTemplateCompletion() needs.
+    List<String> missingAnswerKeys(QuestionnaireSession session, Template template, Subject subject) {
+        return evaluateQuestions(session, template, subject).stream()
+                .filter(evaluation -> evaluation.required() && !evaluation.answered())
+                .map(evaluation -> evaluation.question().getAnswerKey())
+                .toList();
+    }
+
+    // The single "is this question visible to this subject, is it required, has it been
+    // answered" derivation shared by missingAnswerKeys() (required+unanswered only, thrown as a
+    // validation error) and remainingForSubject() (every unanswered question, mandatory or
+    // optional, plus completion-percentage counts) - see the comments on each for why they can't
+    // just call one another directly.
+    private record QuestionEvaluation(Question question, boolean required, boolean answered) {
+    }
+
+    private List<QuestionEvaluation> evaluateQuestions(QuestionnaireSession session, Template template, Subject subject) {
+        List<QuestionEvaluation> evaluations = new ArrayList<>();
 
         for (Question question : questionRepository.findAllByTemplateIdOrderByDisplayOrderAsc(template.getId())) {
             String visibilityRule = question.getVisibilityRule();
@@ -619,9 +851,6 @@ public class AssessmentService {
 
             JsonNode validation = jsonColumnMapper.read(question.getValidation());
             boolean required = validation != null && validation.path("required").asBoolean(false);
-            if (!required) {
-                continue;
-            }
 
             boolean answered = questionResponseRepository
                     .findTopBySessionIdAndQuestionIdAndRelationshipInstanceIdOrderByCreatedAtDesc(
@@ -629,17 +858,11 @@ public class AssessmentService {
                     .map(r -> answerValidator.isAnswered(jsonColumnMapper.read(r.getAnswerValue())))
                     .orElse(false);
 
-            if (!answered) {
-                missing.add(question.getAnswerKey());
-            }
+            evaluations.add(new QuestionEvaluation(question, required, answered));
         }
-
-        if (!missing.isEmpty()) {
-            throw new TemplateIncompleteException(
-                    "Template '" + template.getCode() + "' cannot be completed - required question(s) unanswered: "
-                            + String.join(", ", missing));
-        }
+        return evaluations;
     }
+
 
     // --- response building -----------------------------------------------------------------
 
@@ -647,7 +870,7 @@ public class AssessmentService {
     // so every response-building step evaluates rules and scopes prefill lookups against the same
     // subject. Carrying the actual FamilyMember entity (not just its id) is what lets
     // resolvePosition/advancePosition read and write that specific subject's own position.
-    private record Subject(FamilyMember familyMember, Map<String, Object> facts) {
+    record Subject(FamilyMember familyMember, Map<String, Object> facts) {
         UUID familyMemberId() {
             return familyMember == null ? null : familyMember.getId();
         }
@@ -657,7 +880,7 @@ public class AssessmentService {
     // which scopes the lookup to this session's own proband - a familyMemberId belonging to a
     // different session's proband (spoofed or stale) is rejected here, before any position is ever
     // read or written for it.
-    private Subject resolveSubject(QuestionnaireSession session, UUID familyMemberId) {
+    Subject resolveSubject(QuestionnaireSession session, UUID familyMemberId) {
         if (familyMemberId == null) {
             return new Subject(null, personFactsMapper.toFacts(session.getPerson()));
         }

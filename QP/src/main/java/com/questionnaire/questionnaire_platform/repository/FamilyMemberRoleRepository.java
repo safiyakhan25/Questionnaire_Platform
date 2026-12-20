@@ -18,6 +18,13 @@ public interface FamilyMemberRoleRepository extends JpaRepository<FamilyMemberRo
 
     boolean existsByScopeFamilyMemberIdAndRelationshipType(UUID scopeFamilyMemberId, RelationshipType relationshipType);
 
+    // Same scoping as the exists-checks above, but returning the row itself - used to find the
+    // opposite parent (e.g. FATHER's role) already recorded under this scope, so it can be
+    // auto-linked as a partner to a newly-added MOTHER (or vice versa).
+    List<FamilyMemberRole> findAllByScopePersonIdAndRelationshipType(UUID scopePersonId, RelationshipType relationshipType);
+
+    List<FamilyMemberRole> findAllByScopeFamilyMemberIdAndRelationshipType(UUID scopeFamilyMemberId, RelationshipType relationshipType);
+
     // Deletion-safety: a family member who is themselves the scope for another role can't be
     // removed without orphaning that role.
     boolean existsByScopeFamilyMemberId(UUID scopeFamilyMemberId);

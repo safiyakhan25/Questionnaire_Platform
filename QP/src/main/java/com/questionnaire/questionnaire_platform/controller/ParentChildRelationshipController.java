@@ -2,6 +2,7 @@ package com.questionnaire.questionnaire_platform.controller;
 
 import com.questionnaire.questionnaire_platform.dto.ParentChildRelationshipCreateRequest;
 import com.questionnaire.questionnaire_platform.dto.ParentChildRelationshipResponse;
+import com.questionnaire.questionnaire_platform.dto.ParentChildRelationshipUpdateRequest;
 import com.questionnaire.questionnaire_platform.service.ParentChildRelationshipService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -35,6 +36,12 @@ public class ParentChildRelationshipController {
     public ResponseEntity<ParentChildRelationshipResponse> getById(@PathVariable UUID sessionId,
                                                                       @PathVariable UUID relationshipId) {
         return ResponseEntity.ok(parentChildRelationshipService.getById(sessionId, relationshipId));
+    }
+
+    @PatchMapping("/{relationshipId}")
+    public ResponseEntity<ParentChildRelationshipResponse> update(@PathVariable UUID sessionId, @PathVariable UUID relationshipId,
+                                                                      @Valid @RequestBody ParentChildRelationshipUpdateRequest request) {
+        return ResponseEntity.ok(parentChildRelationshipService.update(sessionId, relationshipId, request));
     }
 
     @DeleteMapping("/{relationshipId}")

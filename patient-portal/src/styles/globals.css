@@ -39,6 +39,12 @@ body {
     font-kerning: normal;
 }
 
+/* Matches nonstopio.com, where top-level headings use a serif display face. */
+h1,
+h2 {
+    font-family: var(--font-display);
+}
+
 /* Hide the default expand arrow on Safari.  */
 details summary::-webkit-details-marker {
     display: none;

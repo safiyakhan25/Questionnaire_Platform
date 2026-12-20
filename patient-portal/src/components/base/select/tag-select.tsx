@@ -286,7 +286,7 @@ const InnerTagSelect = ({ isDisabled, shortcut, shortcutClassName, placeholder, 
 
                         <p
                             className={cx(
-                                "truncate font-medium whitespace-nowrap text-secondary select-none",
+                                "truncate font-medium whitespace-nowrap text-primary select-none",
                                 size === "sm" ? "ml-1 text-xs" : "ml-1.25 text-sm",
                             )}
                         >

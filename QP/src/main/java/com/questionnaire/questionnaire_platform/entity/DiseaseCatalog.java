@@ -31,6 +31,14 @@ public class DiseaseCatalog {
     @Column(name = "default_color")
     private String defaultColor;
 
+    // Admin-settable rendering priority: lower number = higher priority. Nullable - entries
+    // created on the fly from a patient's free-text disease name (DiseaseAnswerWriter) start
+    // unprioritized and sort after every explicitly-prioritized entry. Drives which <=4 distinct
+    // diseases referenced in a given pedigree make the document-level quadrant legend
+    // (PedigreeExportService.buildDiseaseCatalog) when more than 4 are present.
+    @Column(name = "priority")
+    private Integer priority;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 

@@ -15,7 +15,7 @@ export default function StructuredQuestionField({ question, sessionId, excludeId
 
   return (
     <div className="mb-4">
-      <h3 className="mb-2 text-sm font-semibold text-primary">{question.text}</h3>
+      <h3 className="mb-3 border-b border-secondary pb-2 text-md font-bold text-primary">{question.text}</h3>
       {shape === 'list' ? (
         <GroupListField
           fields={fields}
@@ -68,7 +68,7 @@ function ObjectShapeField({ question, fields, sessionId, excludeId, onChange }) 
 
   return (
     <fieldset className="mb-4">
-      <p className="mb-2 text-sm font-medium text-secondary">Does this apply to this person?</p>
+      <p className="mb-2 text-sm font-semibold text-primary">Does this apply to this person?</p>
       <RadioGroup
         aria-label="Does this apply to this person?"
         value={applies ? 'yes' : 'no'}

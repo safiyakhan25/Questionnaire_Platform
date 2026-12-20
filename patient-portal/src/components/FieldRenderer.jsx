@@ -33,7 +33,7 @@ export default function FieldRenderer({ field, value, onChange, sessionId, exclu
     case 'GROUP_LIST':
       return (
         <div className="mb-2">
-          <div className="mb-1.5 text-sm font-medium text-secondary">{field.label}</div>
+          <div className="mb-1.5 text-sm font-semibold text-primary">{field.label}</div>
           <GroupListField
             fields={field.fields}
             value={value}
@@ -51,6 +51,14 @@ export default function FieldRenderer({ field, value, onChange, sessionId, exclu
         </div>
       );
     default:
-      return null;
+      // Robustness gap: an unrecognized field type used to just vanish with no indication anything
+      // was wrong - a silent data-loss risk if field_config ever names a type this switch doesn't
+      // know about yet. Fail loud instead of silently dropping part of a structured answer.
+      return (
+        <div className="mb-2 rounded-lg border border-dashed border-secondary p-3 text-sm">
+          <p className="font-medium text-error-primary">This field can't be displayed ({field.type}).</p>
+          <p className="text-primary">"{field.label}" - please contact support if this doesn't resolve itself.</p>
+        </div>
+      );
   }
 }

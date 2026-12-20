@@ -3,6 +3,7 @@ package com.questionnaire.questionnaire_platform.service;
 import com.questionnaire.questionnaire_platform.dto.FamilyMemberCreateRequest;
 import com.questionnaire.questionnaire_platform.dto.FamilyMemberResponse;
 import com.questionnaire.questionnaire_platform.dto.FamilyMemberRoleView;
+import com.questionnaire.questionnaire_platform.dto.FamilyMemberUpdateRequest;
 import com.questionnaire.questionnaire_platform.dto.RelativeCountReconciliation;
 import com.questionnaire.questionnaire_platform.entity.FamilyMember;
 import com.questionnaire.questionnaire_platform.entity.FamilyMemberRole;
@@ -24,6 +25,8 @@ import com.questionnaire.questionnaire_platform.repository.PartnerRelationshipRe
 import com.questionnaire.questionnaire_platform.repository.QuestionResponseRepository;
 import com.questionnaire.questionnaire_platform.repository.QuestionnaireSessionRepository;
 import com.questionnaire.questionnaire_platform.util.JsonColumnMapper;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -71,6 +74,16 @@ public class FamilyMemberService {
     private static final Set<RelationshipType> PARENT_OF_SCOPE_TYPES =
             EnumSet.of(RelationshipType.MOTHER, RelationshipType.FATHER);
 
+    // Relationship-model gap: adding Mother and Father under the same scope the obvious way (two
+    // separate "Add family member" calls) never linked them to each other - only SPOUSE did. The
+    // pedigree export reads mating lines only from PARTNER_RELATIONSHIP (PedigreeExportService.
+    // buildSpouseEdges()), so the parents rendered as two disconnected lines into the scope with no
+    // line between them. This map drives auto-linking the opposite parent role as a partner the
+    // moment both exist under the same scope.
+    private static final Map<RelationshipType, RelationshipType> OPPOSITE_PARENT_TYPE = Map.of(
+            RelationshipType.MOTHER, RelationshipType.FATHER,
+            RelationshipType.FATHER, RelationshipType.MOTHER);
+
     // FR-13.2/13.3: relationship types reconciled against a declared count instead of blocked.
     // Grouping and additional_facts key names match the SRS's own wording exactly ("siblings,
     // children, aunts/uncles, cousins, nieces, nephews").
@@ -85,6 +98,20 @@ public class FamilyMemberService {
         RECONCILED_GROUPS.put("cousin_count", List.of(RelationshipType.COUSIN));
         RECONCILED_GROUPS.put("niece_nephew_count", List.of(RelationshipType.NIECE, RelationshipType.NEPHEW));
     }
+
+    // Each group's own "do you have any X?" yes/no gate (033-seed-phase2-family-tree-content.yaml)
+    // - the count question it gates (e.g. sibling_count) only becomes visible, and so only ever
+    // gets declared, when the gate is answered "Yes". A patient who narrates siblings into
+    // existence (Phase 2 Ticket 4) without ever answering this gate, then later answers it "No" on
+    // the guided form, produces a real contradiction that a declaredCount-only comparison can never
+    // catch: the count question stayed hidden, so declaredCount is null and "matches" would
+    // otherwise be trivially true. See matchesGate() below.
+    private static final Map<String, String> GATE_FACT_KEYS = Map.of(
+            "sibling_count", "has_siblings",
+            "children_count", "has_children",
+            "aunt_uncle_count", "has_aunts_uncles",
+            "cousin_count", "has_cousins",
+            "niece_nephew_count", "has_nieces_nephews");
 
     private static final Map<String, String> GROUP_LABELS = Map.of(
             "sibling_count", "Siblings",
@@ -101,6 +128,7 @@ public class FamilyMemberService {
     private final PartnerRelationshipRepository partnerRelationshipRepository;
     private final IndividualResolver individualResolver;
     private final JsonColumnMapper jsonColumnMapper;
+    private final EntityManager entityManager;
 
     @Transactional
     public FamilyMemberResponse create(UUID sessionId, FamilyMemberCreateRequest request) {
@@ -110,6 +138,14 @@ public class FamilyMemberService {
 
         UUID scopeId = request.scopeId() != null ? request.scopeId() : proband.getId();
         IndividualRef scope = individualResolver.resolve(sessionId, scopeId);
+        // Concurrency fix: scopeHasRole() below and autoCreateGraphEdges()'s own duplicate checks
+        // (autoLinkOppositeParentAsPartner) are both check-then-act against this scope's existing
+        // roles/relationships. Without a lock, two concurrent "add family member" calls targeting
+        // the same scope (e.g. adding a mother and a father at once) could both pass their check
+        // before either commits, producing a duplicate role or partner-relationship row. Locking
+        // the scope's own row up front serializes concurrent creates for that scope, exactly like
+        // submitAnswer's fix uses a row lock rather than re-reading potentially-stale state.
+        lockScope(scope);
 
         if (SINGULAR_RELATIONSHIP_TYPES.contains(request.relationshipType()) && scopeHasRole(scope, request.relationshipType())) {
             throw new DuplicateResourceException(
@@ -138,6 +174,29 @@ public class FamilyMemberService {
         return FamilyMemberResponse.from(familyMember, rolesOf(familyMember.getId()), jsonColumnMapper);
     }
 
+    // Narrow correction endpoint (CRUD gap): maternalPaternalSide is the one field on FAMILY_MEMBER
+    // itself that's safe to edit after the fact regardless of what's already been answered or
+    // linked - unlike relationshipType (now role-based, possibly more than one per member) or
+    // delete (blocked once anything references this member), getting the side wrong is a simple,
+    // unambiguous mistake to let a user fix.
+    @Transactional
+    public FamilyMemberResponse update(UUID sessionId, UUID familyMemberId, FamilyMemberUpdateRequest request) {
+        QuestionnaireSession session = findSessionOrThrow(sessionId);
+        requireInProgress(session);
+        FamilyMember familyMember = findFamilyMemberOrThrow(sessionId, familyMemberId);
+        familyMember.setMaternalPaternalSide(request.maternalPaternalSide());
+        familyMember.setUpdatedAt(LocalDateTime.now());
+        return FamilyMemberResponse.from(familyMember, rolesOf(familyMemberId), jsonColumnMapper);
+    }
+
+    private void lockScope(IndividualRef scope) {
+        if (scope.person() != null) {
+            entityManager.lock(scope.person(), LockModeType.PESSIMISTIC_WRITE);
+        } else {
+            entityManager.lock(scope.familyMember(), LockModeType.PESSIMISTIC_WRITE);
+        }
+    }
+
     private boolean scopeHasRole(IndividualRef scope, RelationshipType type) {
         return scope.person() != null
                 ? familyMemberRoleRepository.existsByScopePersonIdAndRelationshipType(scope.person().getId(), type)
@@ -160,6 +219,7 @@ public class FamilyMemberService {
             if (scope.familyMember() != null) {
                 saveParentChild(proband, new IndividualRef(null, newMember), scope.familyMember(), now);
             }
+            autoLinkOppositeParentAsPartner(proband, scope, newMember, relationshipType, now);
         } else if (relationshipType == RelationshipType.SPOUSE) {
             savePartner(proband, scope, newMember, now);
         }
@@ -189,6 +249,23 @@ public class FamilyMemberService {
         partnerRelationshipRepository.save(relationship);
     }
 
+    private void autoLinkOppositeParentAsPartner(Person proband, IndividualRef scope, FamilyMember newParent,
+                                                  RelationshipType relationshipType, LocalDateTime now) {
+        RelationshipType oppositeType = OPPOSITE_PARENT_TYPE.get(relationshipType);
+        List<FamilyMemberRole> oppositeRoles = scope.person() != null
+                ? familyMemberRoleRepository.findAllByScopePersonIdAndRelationshipType(scope.person().getId(), oppositeType)
+                : familyMemberRoleRepository.findAllByScopeFamilyMemberIdAndRelationshipType(scope.familyMember().getId(), oppositeType);
+        if (oppositeRoles.isEmpty()) {
+            return;
+        }
+        FamilyMember oppositeParent = oppositeRoles.get(0).getFamilyMember();
+        if (partnerRelationshipRepository.findAllByProbandIdOrderByCreatedAtAsc(proband.getId()).stream()
+                .anyMatch(pr -> involves(pr, oppositeParent.getId()) && involves(pr, newParent.getId()))) {
+            return; // already linked (e.g. one of them was separately added as SPOUSE of the other)
+        }
+        savePartner(proband, new IndividualRef(null, oppositeParent), newParent, now);
+    }
+
     // When a child is added under a scope that has exactly one partner relationship on record with
     // reproductiveStatus = HAS_CHILDREN, that partner is auto-attached as the second parent - this
     // is what makes "add a sibling under mother's scope" produce a genuine full sibling without the
@@ -209,6 +286,40 @@ public class FamilyMemberService {
         PartnerRelationship partnership = scopePartnerships.get(0);
         IndividualRef otherParent = otherParticipant(partnership, scopeId);
         saveParentChild(proband, otherParent, child, now);
+    }
+
+    // Retroactive backfill (relationship-model gap): autoAttachSecondParent above only ever ran at
+    // child-creation time, so if a partner relationship between two parents is recorded AFTER their
+    // children already exist (e.g. via a direct POST /partner-relationships call), the second
+    // parent was never attached to those children. Called from PartnerRelationshipService.create()
+    // whenever the newly-recorded reproductiveStatus is HAS_CHILDREN.
+    @Transactional
+    public void backfillSecondParentForExistingChildren(Person proband, IndividualRef personA, IndividualRef personB) {
+        LocalDateTime now = LocalDateTime.now();
+        linkMissingParentEdges(proband, personA, personB, now);
+        linkMissingParentEdges(proband, personB, personA, now);
+    }
+
+    private void linkMissingParentEdges(Person proband, IndividualRef parent, IndividualRef otherParent, LocalDateTime now) {
+        List<ParentChildRelationship> allEdges = parentChildRelationshipRepository
+                .findAllByProbandIdOrderByCreatedAtAsc(proband.getId());
+        List<ParentChildRelationship> childrenOfParent = allEdges.stream()
+                .filter(r -> parent.id().equals(parentIdOf(r)))
+                .toList();
+        for (ParentChildRelationship edge : childrenOfParent) {
+            FamilyMember child = edge.getChildFamilyMember();
+            boolean otherAlreadyLinked = allEdges.stream()
+                    .anyMatch(r -> r.getChildFamilyMember().getId().equals(child.getId())
+                            && otherParent.id().equals(parentIdOf(r)));
+            if (!otherAlreadyLinked) {
+                saveParentChild(proband, otherParent, child, now);
+            }
+        }
+    }
+
+    private UUID parentIdOf(ParentChildRelationship relationship) {
+        return relationship.getParentPerson() != null
+                ? relationship.getParentPerson().getId() : relationship.getParentFamilyMember().getId();
     }
 
     private boolean involves(PartnerRelationship relationship, UUID individualId) {
@@ -273,11 +384,23 @@ public class FamilyMemberService {
             long actualCount = probandScopedRoles.stream().filter(role -> types.contains(role.getRelationshipType())).count();
             Integer declaredCount = (additionalFacts != null && additionalFacts.has(factKey) && !additionalFacts.get(factKey).isNull())
                     ? additionalFacts.get(factKey).asInt() : null;
-            boolean matches = declaredCount == null || declaredCount == actualCount;
+            boolean matches = (declaredCount == null || declaredCount == actualCount)
+                    && matchesGate(additionalFacts, GATE_FACT_KEYS.get(factKey), actualCount);
 
             report.add(new RelativeCountReconciliation(GROUP_LABELS.get(factKey), factKey, declaredCount, actualCount, matches));
         }
         return report;
+    }
+
+    // False only when the gate was explicitly answered "No" while at least one matching family
+    // member already exists - an unanswered gate (null) is "not asked yet", never a mismatch, same
+    // as a null declaredCount above.
+    private boolean matchesGate(JsonNode additionalFacts, String gateFactKey, long actualCount) {
+        if (gateFactKey == null || additionalFacts == null || !additionalFacts.has(gateFactKey)) {
+            return true;
+        }
+        JsonNode gateValue = additionalFacts.get(gateFactKey);
+        return !gateValue.isBoolean() || gateValue.asBoolean() || actualCount == 0;
     }
 
     @Transactional

@@ -132,4 +132,27 @@ class InvalidRequestsIntegrationTest {
 
         assertThat(diseaseRepository.count()).isZero();
     }
+
+    // Error-handling gap: an exception type nothing in GlobalExceptionHandler anticipates (here,
+    // Spring's own MethodArgumentTypeMismatchException from a malformed UUID path variable - never
+    // explicitly mapped) used to fall through to Spring Boot's default /error handling, a
+    // differently-shaped body than every other error this API returns. The catch-all handler should
+    // give this app's own ApiError shape instead, and never leak the raw exception message.
+    // A genuinely nonexistent route must stay a 404, not get swept into the catch-all's 500 - found
+    // live while smoke-testing the catch-all itself (a typo'd path returned 500 before this fix).
+    @Test
+    void aNonexistentRouteReturns404NotTheCatchAlls500() throws Exception {
+        mockMvc.perform(get("/api/v1/assessment/" + UUID.randomUUID() + "/not-a-real-route"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status", is(404)));
+    }
+
+    @Test
+    void anUnanticipatedExceptionStillReturnsTheAppsOwnApiErrorShape() throws Exception {
+        mockMvc.perform(get("/api/v1/assessment/not-a-valid-uuid"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.status", is(500)))
+                .andExpect(jsonPath("$.message", is("An unexpected error occurred")))
+                .andExpect(jsonPath("$.path", is("/api/v1/assessment/not-a-valid-uuid")));
+    }
 }

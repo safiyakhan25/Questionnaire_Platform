@@ -80,20 +80,26 @@ export default function CompletionPage({ sessionId }) {
   if (!objectUrl) {
     return (
       <div className="flex min-h-screen items-center justify-center p-4">
-        <p className="text-sm text-tertiary">Rendering your pedigree...</p>
+        <p className="text-sm text-primary">Rendering your pedigree...</p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen">
+    <div className="relative isolate min-h-screen overflow-hidden">
+      {/* The header band above already carries the brand wash at the top, so this page's own
+          decorative accent sits at the bottom instead. */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-100 overflow-hidden">
+        <div className="absolute inset-0 bg-linear-to-t from-brand-primary to-transparent" />
+      </div>
+
       {/* A soft brand-tinted header band gives this "destination" page its own identity instead
           of reusing the plain white-card look of every in-progress screen. */}
       <div className="border-b border-secondary bg-brand-50 px-4 py-10 md:px-8">
         <div className="mx-auto max-w-4xl">
           <Link
             to="/"
-            className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-tertiary hover:text-secondary"
+            className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:text-brand-secondary"
           >
             <ArrowLeft className="size-4" />
             All sessions
@@ -103,8 +109,8 @@ export default function CompletionPage({ sessionId }) {
             Assessment complete
           </BadgeWithIcon>
 
-          <h1 className="text-display-sm font-semibold text-primary">Your pedigree</h1>
-          <p className="mt-2 max-w-xl text-md text-tertiary">
+          <h1 className="font-display text-display-sm font-semibold text-brand-secondary">Your pedigree</h1>
+          <p className="mt-2 max-w-xl text-md text-primary">
             Here's the family pedigree built from everything you and your family members answered.
             Review it below, or download a copy to share with your care team.
           </p>
@@ -114,7 +120,7 @@ export default function CompletionPage({ sessionId }) {
       <div className="mx-auto max-w-4xl px-4 py-8 md:px-8">
         <div className="overflow-hidden rounded-2xl border border-secondary bg-primary shadow-lg">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-secondary px-6 py-4">
-            <h2 className="text-sm font-semibold text-primary">Family pedigree diagram</h2>
+            <h2 className="text-md font-bold text-primary">Family pedigree diagram</h2>
             <Link
               to={`/assessment/${sessionId}`}
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-brand-secondary hover:text-brand-secondary_hover"
@@ -132,7 +138,7 @@ export default function CompletionPage({ sessionId }) {
             {downloadError && <p className="mb-3 text-sm text-error-primary">{downloadError}</p>}
 
             <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm font-medium text-secondary">Download as:</span>
+              <span className="text-sm font-semibold text-primary">Download as:</span>
               {DOWNLOAD_FORMATS.map((format) => (
                 <Button
                   key={format}

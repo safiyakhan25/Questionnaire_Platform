@@ -61,3 +61,55 @@ it('"Start new session" calls startAssessment with no sessionId', async () => {
 
   await waitFor(() => expect(startSpy).toHaveBeenCalledWith({ sessionId: null }));
 });
+
+it('a failed session list fetch shows an error with a retry button', async () => {
+  vi.spyOn(client, 'getSessions').mockRejectedValue(new client.ApiError(500, 'Server is down'));
+
+  renderPage();
+
+  expect(await screen.findByText('Server is down')).toBeInTheDocument();
+  expect(screen.getByText('Try again')).toBeInTheDocument();
+});
+
+it('deleting a session asks for confirmation, then calls deleteSession and refreshes the list', async () => {
+  const getSpy = vi.spyOn(client, 'getSessions')
+    .mockResolvedValueOnce([{ sessionId: 's1', displayName: 'Safiya', status: 'IN_PROGRESS', startedAt: '2026-10-30T00:00:00' }])
+    .mockResolvedValueOnce([]);
+  const deleteSpy = vi.spyOn(client, 'deleteSession').mockResolvedValue(null);
+
+  renderPage();
+  fireEvent.click(await screen.findByLabelText('Delete Safiya'));
+
+  expect(await screen.findByText('Delete this session?')).toBeInTheDocument();
+  fireEvent.click(screen.getAllByText('Delete')[screen.getAllByText('Delete').length - 1]);
+
+  await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('s1'));
+  await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
+});
+
+it('cancelling the delete confirmation does not call deleteSession', async () => {
+  vi.spyOn(client, 'getSessions').mockResolvedValue([
+    { sessionId: 's1', displayName: 'Safiya', status: 'IN_PROGRESS', startedAt: '2026-10-30T00:00:00' },
+  ]);
+  const deleteSpy = vi.spyOn(client, 'deleteSession');
+
+  renderPage();
+  fireEvent.click(await screen.findByLabelText('Delete Safiya'));
+  fireEvent.click(await screen.findByText('Cancel'));
+
+  await waitFor(() => expect(screen.queryByText('Delete this session?')).not.toBeInTheDocument());
+  expect(deleteSpy).not.toHaveBeenCalled();
+});
+
+it('a failed deleteSession call shows an error instead of silently doing nothing', async () => {
+  vi.spyOn(client, 'getSessions').mockResolvedValue([
+    { sessionId: 's1', displayName: 'Safiya', status: 'IN_PROGRESS', startedAt: '2026-10-30T00:00:00' },
+  ]);
+  vi.spyOn(client, 'deleteSession').mockRejectedValue(new client.ApiError(500, 'Delete failed'));
+
+  renderPage();
+  fireEvent.click(await screen.findByLabelText('Delete Safiya'));
+  fireEvent.click(screen.getAllByText('Delete')[screen.getAllByText('Delete').length - 1]);
+
+  expect(await screen.findByText('Delete failed')).toBeInTheDocument();
+});

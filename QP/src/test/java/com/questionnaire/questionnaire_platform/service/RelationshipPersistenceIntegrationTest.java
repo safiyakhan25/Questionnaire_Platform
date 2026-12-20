@@ -5,8 +5,10 @@ import com.questionnaire.questionnaire_platform.dto.FamilyMemberCreateRequest;
 import com.questionnaire.questionnaire_platform.dto.FamilyMemberResponse;
 import com.questionnaire.questionnaire_platform.dto.ParentChildRelationshipCreateRequest;
 import com.questionnaire.questionnaire_platform.dto.ParentChildRelationshipResponse;
+import com.questionnaire.questionnaire_platform.dto.ParentChildRelationshipUpdateRequest;
 import com.questionnaire.questionnaire_platform.dto.PartnerRelationshipCreateRequest;
 import com.questionnaire.questionnaire_platform.dto.PartnerRelationshipResponse;
+import com.questionnaire.questionnaire_platform.dto.PartnerRelationshipUpdateRequest;
 import com.questionnaire.questionnaire_platform.entity.MatingLineType;
 import com.questionnaire.questionnaire_platform.entity.MaternalPaternalSideType;
 import com.questionnaire.questionnaire_platform.entity.QuestionType;
@@ -253,5 +255,118 @@ class RelationshipPersistenceIntegrationTest {
 
         assertThatThrownBy(() -> familyMemberService.delete(sessionId, motherId))
                 .isInstanceOf(ResourceInUseException.class);
+    }
+
+    // Relationship-model gap: adding Mother then Father under the same scope the obvious way used
+    // to leave them with no mating line at all in the exported pedigree - only SPOUSE auto-linked.
+    @Test
+    void addingFatherUnderTheSameScopeAsAnExistingMotherAutoLinksThemAsPartners() {
+        UUID fatherId = familyMemberService.create(sessionId,
+                new FamilyMemberCreateRequest(RelationshipType.FATHER, MaternalPaternalSideType.PATERNAL)).id();
+
+        boolean linked = partnerRelationshipService.getAll(sessionId).stream()
+                .anyMatch(pr -> involves(pr, motherId) && involves(pr, fatherId));
+        assertThat(linked).isTrue();
+    }
+
+    @Test
+    void addingMotherAloneCreatesNoPartnerRelationship() {
+        // @BeforeEach already added motherId alone (no father/spouse yet) - confirms the auto-link
+        // only fires once the OPPOSITE parent role actually exists, not on every MOTHER/FATHER add.
+        assertThat(partnerRelationshipService.getAll(sessionId)).isEmpty();
+    }
+
+    @Test
+    void addingFatherTwiceDoesNotDuplicateTheAutoLinkedPartnerRelationship() {
+        familyMemberService.create(sessionId, new FamilyMemberCreateRequest(RelationshipType.FATHER, MaternalPaternalSideType.PATERNAL));
+        // A second FATHER under the same scope is rejected outright (FR-13.1, singular per scope) -
+        // this just confirms the auto-link from the first add didn't somehow run twice on its own.
+        assertThatThrownBy(() -> familyMemberService.create(sessionId,
+                new FamilyMemberCreateRequest(RelationshipType.FATHER, MaternalPaternalSideType.PATERNAL)))
+                .isInstanceOf(com.questionnaire.questionnaire_platform.exception.DuplicateResourceException.class);
+        assertThat(partnerRelationshipService.getAll(sessionId)).hasSize(1);
+    }
+
+    // Relationship-model gap: autoAttachSecondParent only ever ran at child-creation time - a
+    // partner relationship recorded AFTER the children already exist never backfilled the second
+    // parent. childId already has an auto-created proband->child edge from @BeforeEach (added as
+    // DAUGHTER, scope defaults to the proband).
+    @Test
+    void recordingAHasChildrenPartnerRelationshipAfterTheChildAlreadyExistsBackfillsTheSecondParent() {
+        UUID fatherId = familyMemberService.create(sessionId,
+                new FamilyMemberCreateRequest(RelationshipType.FATHER, MaternalPaternalSideType.PATERNAL)).id();
+        assertThat(parentChildRelationshipService.getAll(sessionId).stream()
+                .anyMatch(r -> fatherId.equals(r.parentFamilyMemberId()) && childId.equals(r.childFamilyMemberId())))
+                .isFalse();
+
+        partnerRelationshipService.create(sessionId, new PartnerRelationshipCreateRequest(
+                probandId, fatherId, null, ReproductiveStatusType.HAS_CHILDREN, null, null, null, null, null));
+
+        assertThat(parentChildRelationshipService.getAll(sessionId).stream()
+                .anyMatch(r -> fatherId.equals(r.parentFamilyMemberId()) && childId.equals(r.childFamilyMemberId())))
+                .isTrue();
+    }
+
+    // CRUD gap closed: fixing a wrong parent-child edge used to require delete+recreate.
+    @Test
+    void updatingAParentChildRelationshipRepointsItWithoutDeleteRecreate() {
+        ParentChildRelationshipResponse created = parentChildRelationshipService.create(sessionId,
+                new ParentChildRelationshipCreateRequest(motherId, childId));
+        UUID grandchildId = familyMemberService.create(sessionId,
+                new FamilyMemberCreateRequest(RelationshipType.GRANDFATHER, MaternalPaternalSideType.UNKNOWN)).id();
+
+        ParentChildRelationshipResponse updated = parentChildRelationshipService.update(sessionId, created.id(),
+                new ParentChildRelationshipUpdateRequest(motherId, grandchildId));
+
+        assertThat(updated.id()).isEqualTo(created.id());
+        assertThat(updated.childFamilyMemberId()).isEqualTo(grandchildId);
+        assertThat(parentChildRelationshipService.getById(sessionId, created.id()).childFamilyMemberId())
+                .isEqualTo(grandchildId);
+    }
+
+    @Test
+    void updatingAParentChildRelationshipStillRejectsTheSameIndividualOnBothSides() {
+        ParentChildRelationshipResponse created = parentChildRelationshipService.create(sessionId,
+                new ParentChildRelationshipCreateRequest(motherId, childId));
+
+        assertThatThrownBy(() -> parentChildRelationshipService.update(sessionId, created.id(),
+                new ParentChildRelationshipUpdateRequest(childId, childId)))
+                .isInstanceOf(InvalidRelationshipException.class);
+    }
+
+    // CRUD gap closed: fixing a wrong partner-relationship detail (mating line, reproductive
+    // status, consanguinity, etc.) used to require delete+recreate - the two participants
+    // themselves stay fixed, same "narrow correction" philosophy as FamilyMemberUpdateRequest.
+    @Test
+    void updatingAPartnerRelationshipEditsTheConditionalFieldsInPlace() {
+        PartnerRelationshipResponse created = partnerRelationshipService.create(sessionId,
+                new PartnerRelationshipCreateRequest(probandId, motherId, null, null, null, null, null, null, null));
+
+        PartnerRelationshipResponse updated = partnerRelationshipService.update(sessionId, created.id(),
+                new PartnerRelationshipUpdateRequest(MatingLineType.DIVORCED, ReproductiveStatusType.HAS_CHILDREN,
+                        null, RelationshipStatusType.DIVORCED, true, "First cousins", 2019));
+
+        assertThat(updated.matingLineType()).isEqualTo(MatingLineType.DIVORCED);
+        assertThat(updated.reproductiveStatus()).isEqualTo(ReproductiveStatusType.HAS_CHILDREN);
+        assertThat(updated.consanguineous()).isTrue();
+        assertThat(updated.consanguinityDegree()).isEqualTo("First cousins");
+        assertThat(updated.endedYear()).isEqualTo(2019);
+        assertThat(updated.personAFamilyMemberId()).isEqualTo(created.personAFamilyMemberId());
+        assertThat(updated.personAPersonId()).isEqualTo(created.personAPersonId());
+        assertThat(updated.personBFamilyMemberId()).isEqualTo(created.personBFamilyMemberId());
+    }
+
+    @Test
+    void updatingAPartnerRelationshipStillEnforcesTheConditionalFieldRules() {
+        PartnerRelationshipResponse created = partnerRelationshipService.create(sessionId,
+                new PartnerRelationshipCreateRequest(probandId, motherId, null, null, null, null, null, null, null));
+
+        assertThatThrownBy(() -> partnerRelationshipService.update(sessionId, created.id(),
+                new PartnerRelationshipUpdateRequest(null, null, null, null, true, null, null)))
+                .isInstanceOf(InvalidRelationshipException.class);
+    }
+
+    private boolean involves(PartnerRelationshipResponse pr, UUID familyMemberId) {
+        return familyMemberId.equals(pr.personAFamilyMemberId()) || familyMemberId.equals(pr.personBFamilyMemberId());
     }
 }

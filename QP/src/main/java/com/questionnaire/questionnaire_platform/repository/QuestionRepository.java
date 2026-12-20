@@ -6,11 +6,18 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface QuestionRepository extends JpaRepository<Question, UUID> {
 
     boolean existsByAnswerKey(String answerKey);
+
+    // answer_key is globally unique (see 033-seed-phase2-family-tree-content.yaml's own comment) -
+    // used by NarrativeConfirmationService (Phase 2 Ticket 6) to resolve a drafted
+    // DraftStructuredAnswer.answerKey back to the real Question it was validated against at
+    // extraction time.
+    Optional<Question> findByAnswerKey(String answerKey);
 
     boolean existsByTemplateIdAndDisplayOrder(UUID templateId, Integer displayOrder);
 

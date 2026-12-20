@@ -1,0 +1,23 @@
+databaseChangeLog:
+  - changeSet:
+      id: 034-personal-details-before-family-members
+      author: safiya
+      context: "!test"
+      comment: >
+        033 put FAMILY_MEMBERS (displayOrder 1) ahead of PERSONAL_DETAILS (displayOrder 2), so a
+        fresh session opened straight onto the "add a family member" hub instead of the proband's
+        own Demographics template - not what was wanted. Swaps the two back (through a temporary
+        displayOrder to satisfy the workflow table's own uniqueness constraint) so Demographics is
+        first again; FAMILY_MEMBERS still precedes FAMILY_HISTORY/MEDICAL_HISTORY/FAMILY_FORMATION.
+      changes:
+        - sql:
+            sql: |
+              UPDATE workflow SET display_order = 99 WHERE code = 'FAMILY_MEMBERS';
+              UPDATE workflow SET display_order = 1 WHERE code = 'PERSONAL_DETAILS';
+              UPDATE workflow SET display_order = 2 WHERE code = 'FAMILY_MEMBERS';
+      rollback:
+        - sql:
+            sql: |
+              UPDATE workflow SET display_order = 99 WHERE code = 'PERSONAL_DETAILS';
+              UPDATE workflow SET display_order = 1 WHERE code = 'FAMILY_MEMBERS';
+              UPDATE workflow SET display_order = 2 WHERE code = 'PERSONAL_DETAILS';

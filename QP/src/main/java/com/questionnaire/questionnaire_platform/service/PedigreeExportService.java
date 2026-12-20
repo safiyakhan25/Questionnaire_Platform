@@ -4,6 +4,7 @@ import com.questionnaire.questionnaire_platform.entity.Adoption;
 import com.questionnaire.questionnaire_platform.entity.AdoptionParent;
 import com.questionnaire.questionnaire_platform.entity.AssistedReproduction;
 import com.questionnaire.questionnaire_platform.entity.AssistedReproductionParticipant;
+import com.questionnaire.questionnaire_platform.entity.AssistedReproductionParticipantRole;
 import com.questionnaire.questionnaire_platform.entity.Disease;
 import com.questionnaire.questionnaire_platform.entity.DiseaseCatalog;
 import com.questionnaire.questionnaire_platform.entity.FamilyMember;
@@ -58,6 +59,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.EnumSet;
 import java.util.Set;
 import java.util.UUID;
 
@@ -370,14 +372,13 @@ public class PedigreeExportService {
     }
 
     // -----------------------------------------------------------------------------------------
-    // matingLineCode derivation - PROVISIONAL, pending the user's mentor's decision (2026-10-14).
-    // Isolated in this one method so swapping the rule later is a one-method change, not a
-    // re-architecture. Current rule: consanguinity wins whenever consanguineous=true (the
-    // clinically load-bearing fact for genetic risk), regardless of relationshipStatus;
-    // relationshipStatus only drives the code when consanguineous is not true, so SEPARATED/
-    // DIVORCED still surfaces in the rendered line style rather than always defaulting to
-    // "matingLine". matingLineType itself (the direct-API field, not asked by the question set)
-    // is honored as a last resort for callers who set it directly.
+    // matingLineCode derivation - finalized (2026-11-10): consanguinity always wins whenever
+    // consanguineous=true (the clinically load-bearing fact for genetic risk), regardless of
+    // relationshipStatus; relationshipStatus only drives the code when consanguineous is not true,
+    // so SEPARATED/DIVORCED still surfaces in the rendered line style rather than always defaulting
+    // to "matingLine". matingLineType itself (the direct-API field, not asked by the question set)
+    // is honored as a last resort for callers who set it directly. Isolated in this one method so
+    // revisiting the rule later is still a one-method change.
     // -----------------------------------------------------------------------------------------
     private String deriveMatingLineCode(SpouseEdge edge) {
         if (Boolean.TRUE.equals(edge.consanguineous())) {
@@ -441,30 +442,43 @@ public class PedigreeExportService {
 
     // Document-level rendering legend (pedigree_schema.json's top-level diseases[]) - distinct from
     // each individual's own conditions[]. Every distinct DISEASE_CATALOG entry referenced anywhere
-    // in this pedigree gets one entry here, up to the schema's hard cap of 4, assigned a quadrant
-    // clockwise in the order first encountered (individuals in generation/export-id order). The
-    // schema's 5th possible quadrant value, centerDot, is never assigned - no rule exists yet for
-    // when a disease should render as a center dot instead of a quadrant (QP-Pedigree-Export.md).
+    // in this pedigree is a candidate; when more than 4 are present, the top 4 by
+    // DiseaseCatalog.priority win (lower number = higher priority, null sorts last, name breaks
+    // ties so the result is deterministic) - not whichever 4 happen to be encountered first. An
+    // admin sets priority via DiseaseCatalogController; a patient-reported disease with no priority
+    // set never bumps an admin-prioritized one out of the legend. Quadrants are assigned clockwise
+    // in that priority order. The schema's 5th possible quadrant value, centerDot, is never
+    // assigned - no rule exists yet for when a disease should render as a center dot instead of a
+    // quadrant (QP-Pedigree-Export.md).
     private static final String[] DISEASE_QUADRANTS = {"upperLeft", "upperRight", "lowerRight", "lowerLeft"};
 
     private ArrayNode buildDiseaseCatalog(Map<UUID, Individual> individuals, Map<UUID, Integer> diseaseRefIds) {
-        ArrayNode diseasesNode = objectMapper.createArrayNode();
+        Map<UUID, DiseaseCatalog> distinctCatalogEntries = new LinkedHashMap<>();
         for (Individual individual : individuals.values()) {
             for (Disease disease : individual.diseases) {
                 DiseaseCatalog catalog = disease.getDiseaseCatalog();
-                if (diseaseRefIds.containsKey(catalog.getId()) || diseaseRefIds.size() >= 4) {
-                    continue;
-                }
-                int refId = diseaseRefIds.size() + 1;
-                diseaseRefIds.put(catalog.getId(), refId);
-                ObjectNode diseaseNode = objectMapper.createObjectNode();
-                diseaseNode.put("id", refId);
-                diseaseNode.put("name", catalog.getName());
-                diseaseNode.put("abbreviation", catalog.getAbbreviation() != null ? catalog.getAbbreviation() : catalog.getName());
-                diseaseNode.put("color", catalog.getDefaultColor() != null ? catalog.getDefaultColor() : "#808080");
-                diseaseNode.put("quadrant", DISEASE_QUADRANTS[refId - 1]);
-                diseasesNode.add(diseaseNode);
+                distinctCatalogEntries.putIfAbsent(catalog.getId(), catalog);
             }
+        }
+
+        List<DiseaseCatalog> topFourByPriority = distinctCatalogEntries.values().stream()
+                .sorted(Comparator
+                        .comparing((DiseaseCatalog c) -> c.getPriority() == null ? Integer.MAX_VALUE : c.getPriority())
+                        .thenComparing(DiseaseCatalog::getName))
+                .limit(4)
+                .toList();
+
+        ArrayNode diseasesNode = objectMapper.createArrayNode();
+        for (DiseaseCatalog catalog : topFourByPriority) {
+            int refId = diseaseRefIds.size() + 1;
+            diseaseRefIds.put(catalog.getId(), refId);
+            ObjectNode diseaseNode = objectMapper.createObjectNode();
+            diseaseNode.put("id", refId);
+            diseaseNode.put("name", catalog.getName());
+            diseaseNode.put("abbreviation", catalog.getAbbreviation() != null ? catalog.getAbbreviation() : catalog.getName());
+            diseaseNode.put("color", catalog.getDefaultColor() != null ? catalog.getDefaultColor() : "#808080");
+            diseaseNode.put("quadrant", DISEASE_QUADRANTS[refId - 1]);
+            diseasesNode.add(diseaseNode);
         }
         return diseasesNode;
     }
@@ -484,7 +498,7 @@ public class PedigreeExportService {
         node.put("individualLabel", individual.individualLabel);
         node.put("generation", individual.generation);
         node.put("external", false);
-        node.put("donor", false);
+        node.put("donor", individual.donor);
         node.put("notExamined", false);
 
         node.put("gender", mapGender(individual.gender));
@@ -1016,7 +1030,13 @@ public class PedigreeExportService {
         individual.assistedReproductionParticipants = individual.assistedReproduction != null
                 ? assistedReproductionParticipantRepository.findAllByAssistedReproductionId(individual.assistedReproduction.getId())
                 : List.of();
+        individual.donor = personId != null
+                ? assistedReproductionParticipantRepository.existsByParticipantPersonIdAndParticipantRoleIn(personId, DONOR_ROLES)
+                : assistedReproductionParticipantRepository.existsByParticipantFamilyMemberIdAndParticipantRoleIn(familyMemberId, DONOR_ROLES);
     }
+
+    private static final Set<AssistedReproductionParticipantRole> DONOR_ROLES =
+            EnumSet.of(AssistedReproductionParticipantRole.EGG_DONOR, AssistedReproductionParticipantRole.SPERM_DONOR);
 
     // age_at_death has no dedicated column (PersonAnswerWriter/FamilyMemberAnswerWriter - neither
     // writer has a case for it) - it lands in additional_facts like any other unrecognized
@@ -1063,6 +1083,7 @@ public class PedigreeExportService {
         PregnancyOutcome pregnancyOutcome;
         AssistedReproduction assistedReproduction;
         List<AssistedReproductionParticipant> assistedReproductionParticipants = List.of();
+        boolean donor;
     }
 
     private record SpouseEdge(UUID a, UUID b, MatingLineType matingLineType, ReproductiveStatusType reproductiveStatus,

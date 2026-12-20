@@ -2,6 +2,7 @@ package com.questionnaire.questionnaire_platform.controller;
 
 import com.questionnaire.questionnaire_platform.dto.PartnerRelationshipCreateRequest;
 import com.questionnaire.questionnaire_platform.dto.PartnerRelationshipResponse;
+import com.questionnaire.questionnaire_platform.dto.PartnerRelationshipUpdateRequest;
 import com.questionnaire.questionnaire_platform.service.PartnerRelationshipService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -35,6 +36,12 @@ public class PartnerRelationshipController {
     public ResponseEntity<PartnerRelationshipResponse> getById(@PathVariable UUID sessionId,
                                                                   @PathVariable UUID relationshipId) {
         return ResponseEntity.ok(partnerRelationshipService.getById(sessionId, relationshipId));
+    }
+
+    @PatchMapping("/{relationshipId}")
+    public ResponseEntity<PartnerRelationshipResponse> update(@PathVariable UUID sessionId, @PathVariable UUID relationshipId,
+                                                                 @Valid @RequestBody PartnerRelationshipUpdateRequest request) {
+        return ResponseEntity.ok(partnerRelationshipService.update(sessionId, relationshipId, request));
     }
 
     @DeleteMapping("/{relationshipId}")

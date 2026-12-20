@@ -2,6 +2,7 @@ package com.questionnaire.questionnaire_platform.service;
 
 import com.questionnaire.questionnaire_platform.dto.ParentChildRelationshipCreateRequest;
 import com.questionnaire.questionnaire_platform.dto.ParentChildRelationshipResponse;
+import com.questionnaire.questionnaire_platform.dto.ParentChildRelationshipUpdateRequest;
 import com.questionnaire.questionnaire_platform.entity.ParentChildRelationship;
 import com.questionnaire.questionnaire_platform.entity.Person;
 import com.questionnaire.questionnaire_platform.entity.QuestionnaireSession;
@@ -65,6 +66,30 @@ public class ParentChildRelationshipService {
 
     public ParentChildRelationshipResponse getById(UUID sessionId, UUID relationshipId) {
         return ParentChildRelationshipResponse.from(findRelationshipOrThrow(sessionId, relationshipId));
+    }
+
+    @Transactional
+    public ParentChildRelationshipResponse update(UUID sessionId, UUID relationshipId, ParentChildRelationshipUpdateRequest request) {
+        QuestionnaireSession session = findSessionOrThrow(sessionId);
+        requireInProgress(session);
+        ParentChildRelationship relationship = findRelationshipOrThrow(sessionId, relationshipId);
+        if (request.parentId().equals(request.childFamilyMemberId())) {
+            throw new InvalidRelationshipException("A parent and child cannot be the same individual");
+        }
+
+        IndividualRef parent = individualResolver.resolve(sessionId, request.parentId());
+        IndividualRef child = individualResolver.resolve(sessionId, request.childFamilyMemberId());
+        if (child.familyMember() == null) {
+            throw new InvalidRelationshipException(
+                    "The child must be an existing family member, not the proband - the proband's own "
+                            + "parent link is recorded via FAMILY_MEMBER.relationship_type instead");
+        }
+
+        relationship.setParentPerson(parent.person());
+        relationship.setParentFamilyMember(parent.familyMember());
+        relationship.setChildFamilyMember(child.familyMember());
+
+        return ParentChildRelationshipResponse.from(relationship);
     }
 
     @Transactional

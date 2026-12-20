@@ -6,7 +6,9 @@ spring:
     name: questionnaire-platform
 
   datasource:
-    url: jdbc:postgresql://localhost:5432/questionnaire_platform_final
+    # Override via SPRING_DATASOURCE_URL for Docker, where "localhost" doesn't reach the postgres
+    # container - Spring Boot binds SPRING_DATASOURCE_URL to this property automatically.
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/questionnaire_platform_final}
     username: questionnaire_app
     password: ${DB_PASSWORD:questionnaire_app_pw}
     driver-class-name: org.postgresql.Driver
@@ -32,5 +34,46 @@ logging:
 pedigree:
   render:
     service:
-      base-url: http://localhost:8082
+      base-url: ${PEDIGREE_BASE_URL:http://localhost:8082}
       timeout-ms: 10000
+
+ai:
+  extraction:
+    # ollama (default) runs fully local, no AWS account needed - the right choice for a dev
+    # machine with no cloud credentials. bedrock calls Amazon Nova Micro over the Bedrock
+    # Converse API instead - far faster per call (no CPU-bound local inference), at the cost of
+    # needing AWS credentials resolvable by the default provider chain (env vars, ~/.aws/credentials,
+    # or an instance role) and per-call billing. Switch with AI_EXTRACTION_PROVIDER=bedrock.
+    provider: ${AI_EXTRACTION_PROVIDER:ollama}
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      model: qwen2.5:7b
+      # Verified directly against a real local qwen2.5:7b (2026-12-11): a single CPU-bound
+      # extraction call - no GPU, ordinary dev-machine RAM - took 110s+ for the whole-family
+      # schema and still hadn't returned after 180s for the (larger) per-template schema under
+      # memory pressure. The old 15s default degraded every real call on hardware like this,
+      # even though the model eventually would have answered correctly - "timed out" and "the
+      # model is broken" are different failures, and this value only ever meant to catch the
+      # second one. Override with OLLAMA_TIMEOUT_MS for a GPU-backed install where 15s is
+      # realistic again.
+      timeout-ms: ${OLLAMA_TIMEOUT_MS:120000}
+    bedrock:
+      # This account's home region is ap-south-1 (Mumbai) - its credentials deny Bedrock calls
+      # to any other region, so this must match wherever the AWS account/role is based. Override
+      # for an account whose home region is actually us-east-1 or another on-demand Nova region.
+      region: ${AWS_BEDROCK_REGION:ap-south-1}
+      # Amazon Nova Micro - AWS's own cheapest/fastest text model on Bedrock, picked for this
+      # extraction task over e.g. Claude so narrative extraction has no per-token cost beyond
+      # standard on-demand Bedrock pricing. Nova Micro has no on-demand/in-region offering in
+      # ap-south-1 (confirmed via `aws bedrock list-inference-profiles --region ap-south-1`), only
+      # cross-region routing via the system-defined "APAC Nova Micro" inference profile, hence the
+      # "apac." prefix instead of a bare model ID - swap back to a bare model ID like
+      # amazon.nova-micro-v1:0 for an account whose home region supports it on-demand.
+      model-id: ${AWS_BEDROCK_MODEL_ID:apac.amazon.nova-micro-v1:0}
+      # A hosted call has no local cold-start/CPU-contention tax the way qwen2.5:7b on a dev
+      # machine does, so this can stay far below the Ollama timeout above.
+      timeout-ms: ${AWS_BEDROCK_TIMEOUT_MS:30000}
+  transcription:
+    whisper:
+      base-url: ${WHISPER_BASE_URL:http://localhost:8090}
+      timeout-ms: 15000

@@ -10,10 +10,26 @@ spring:
     username: questionnaire_app
     password: ${DB_PASSWORD:questionnaire_app_pw}
     driver-class-name: org.postgresql.Driver
+    # Each @DynamicPropertySource test class forces its own, uncached Spring context, so its own
+    # HikariPool. With the default pool size (10) and enough such classes, Postgres's connection
+    # limit gets exhausted mid-suite ("remaining connection slots are reserved for roles with the
+    # SUPERUSER attribute") well before any single test actually needs more than a couple of
+    # connections at once.
+    hikari:
+      maximum-pool-size: 2
+      minimum-idle: 1
 
   liquibase:
     enabled: true
     change-log: classpath:db/changelog/db.changelog-master.yaml
+    # Phase 2 Ticket 3 seeds real workflow/template/question content using everyday answer_keys
+    # (first_name, etc.) that dozens of existing tests already reuse for their own ad-hoc
+    # TestFixtures-created templates - answer_key is globally unique, so seeding those rows into
+    # this shared, persistent test database would permanently break every one of those tests the
+    # moment Liquibase ran once. The "!test" context on those changesets (033-seed-*.yaml) means
+    # they never execute while this "test" context is active - content seeding only ever reaches
+    # the real app's database (no context set there), never this one.
+    contexts: test
 
   jpa:
     hibernate:
@@ -32,3 +48,19 @@ pedigree:
     service:
       base-url: http://localhost:8082
       timeout-ms: 10000
+
+ai:
+  extraction:
+    provider: ${AI_EXTRACTION_PROVIDER:ollama}
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      model: qwen2.5:7b
+      timeout-ms: 15000
+    bedrock:
+      region: ${AWS_BEDROCK_REGION:ap-south-1}
+      model-id: ${AWS_BEDROCK_MODEL_ID:apac.amazon.nova-micro-v1:0}
+      timeout-ms: ${AWS_BEDROCK_TIMEOUT_MS:15000}
+  transcription:
+    whisper:
+      base-url: ${WHISPER_BASE_URL:http://localhost:8090}
+      timeout-ms: 15000

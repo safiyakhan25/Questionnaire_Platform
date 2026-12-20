@@ -229,6 +229,27 @@ class StructuredQuestionIntegrationTest {
         assertThat(assistedReproductionParticipantRepository.findAllByAssistedReproductionId(record.getId())).isEmpty();
     }
 
+    // Scoping gap closed: coTwinFamilyMemberIds used to be resolved against FamilyMemberRepository
+    // with no check that the referenced family member belonged to the SAME session's proband.
+    @Test
+    void twinshipRejectsACoTwinFromAnotherSessionsProband() {
+        UUID questionId = createStructuredQuestionAndStartSession("TWINSHIP_SCOPED", "twinship", """
+                {"shape":"object","fields":[
+                  {"name":"twinType","label":"Type","type":"DROPDOWN","required":true,
+                   "options":[{"label":"Identical","value":"MONOZYGOTIC"}]},
+                  {"name":"coTwinFamilyMemberIds","label":"Co-twins","type":"FAMILY_MEMBER_MULTI_SELECT","required":true}
+                ]}""", SubjectScope.BOTH);
+
+        UUID otherSessionId = assessmentService.start(new AssessmentStartRequest(null)).sessionId();
+        UUID otherSessionsFamilyMemberId = familyMemberService.create(otherSessionId,
+                new FamilyMemberCreateRequest(RelationshipType.BROTHER, MaternalPaternalSideType.UNKNOWN)).id();
+
+        assertThatThrownBy(() -> answer(questionId,
+                "{\"twinType\":\"MONOZYGOTIC\",\"coTwinFamilyMemberIds\":[\"" + otherSessionsFamilyMemberId + "\"]}"))
+                .isInstanceOf(InvalidAnswerException.class)
+                .hasMessageContaining("different session");
+    }
+
     @Test
     void malformedStructuredAnswerIsRejectedWithTheWritersOwnMessage() {
         UUID questionId = createStructuredQuestionAndStartSession("TWINSHIP_MALFORMED", "twinship", """

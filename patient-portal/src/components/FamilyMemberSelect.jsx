@@ -41,7 +41,7 @@ export default function FamilyMemberSelect({ sessionId, excludeId, multiple, val
 
   return (
     <fieldset className="space-y-2">
-      {label && <legend className="mb-1.5 text-sm font-medium text-secondary">{label}</legend>}
+      {label && <legend className="mb-1.5 text-sm font-semibold text-primary">{label}</legend>}
       {selectable.map((member) => (
         <Checkbox
           key={member.id}

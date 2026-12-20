@@ -5,6 +5,7 @@ import com.questionnaire.questionnaire_platform.dto.AssessmentStartRequest;
 import com.questionnaire.questionnaire_platform.dto.CurrentTemplateResponse;
 import com.questionnaire.questionnaire_platform.dto.FamilyMemberCreateRequest;
 import com.questionnaire.questionnaire_platform.dto.FamilyMemberResponse;
+import com.questionnaire.questionnaire_platform.dto.FamilyMemberUpdateRequest;
 import com.questionnaire.questionnaire_platform.dto.RelativeCountReconciliation;
 import com.questionnaire.questionnaire_platform.entity.MaternalPaternalSideType;
 import com.questionnaire.questionnaire_platform.entity.QuestionType;
@@ -150,6 +151,22 @@ class FamilyMemberIntegrationTest {
     }
 
     @Test
+    void updatingMaternalPaternalSideCorrectsItEvenAfterAnswersExist() {
+        UUID sessionId = startSession();
+        FamilyMemberResponse mother = familyMemberService.create(sessionId,
+                new FamilyMemberCreateRequest(RelationshipType.MOTHER, MaternalPaternalSideType.PATERNAL));
+        assessmentService.submitAnswer(sessionId, new AnswerSubmitRequest(
+                firstNameQuestionId, objectMapper.readTree("\"MotherName\""), mother.id()));
+
+        FamilyMemberResponse corrected = familyMemberService.update(sessionId, mother.id(),
+                new FamilyMemberUpdateRequest(MaternalPaternalSideType.MATERNAL));
+
+        assertThat(corrected.maternalPaternalSide()).isEqualTo(MaternalPaternalSideType.MATERNAL);
+        assertThat(familyMemberService.getById(sessionId, mother.id()).maternalPaternalSide())
+                .isEqualTo(MaternalPaternalSideType.MATERNAL);
+    }
+
+    @Test
     void reconciliationReportsAMismatchThenMatchesOnceCorrected() {
         UUID siblingCountQuestionId = createQuestion(questionService, basicTemplateId, "sibling_count",
                 QuestionType.NUMBER, 2, null, null, null);
@@ -178,5 +195,29 @@ class FamilyMemberIntegrationTest {
         RelativeCountReconciliation corrected = familyMemberService.reconcileRelativeCounts(sessionId).stream()
                 .filter(r -> r.declaredCountFactKey().equals("sibling_count")).findFirst().orElseThrow();
         assertThat(corrected.matches()).isTrue();
+    }
+
+    // The exact gap the QA pass found: a sibling added via whole-family narrative extraction
+    // (declaredCount stays null - the gated sibling_count question was never shown) followed by the
+    // patient later answering the guided form's own "Do you have any brothers or sisters?" gate as
+    // "No" - a real contradiction a declaredCount-only comparison would silently miss.
+    @Test
+    void reconciliationFlagsAContradictionWhenTheYesNoGateSaysNoButAMatchingFamilyMemberAlreadyExists() {
+        UUID hasSiblingsQuestionId = createQuestion(questionService, basicTemplateId, "has_siblings",
+                QuestionType.RADIO, 2,
+                objectMapper.readTree("[{\"label\":\"Yes\",\"value\":true},{\"label\":\"No\",\"value\":false}]"),
+                null, null);
+        UUID sessionId = startSession();
+        familyMemberService.create(sessionId,
+                new FamilyMemberCreateRequest(RelationshipType.BROTHER, MaternalPaternalSideType.UNKNOWN));
+
+        assessmentService.submitAnswer(sessionId,
+                new AnswerSubmitRequest(hasSiblingsQuestionId, objectMapper.readTree("false"), null));
+
+        RelativeCountReconciliation siblingRow = familyMemberService.reconcileRelativeCounts(sessionId).stream()
+                .filter(r -> r.declaredCountFactKey().equals("sibling_count")).findFirst().orElseThrow();
+        assertThat(siblingRow.declaredCount()).isNull();
+        assertThat(siblingRow.actualCount()).isEqualTo(1);
+        assertThat(siblingRow.matches()).isFalse();
     }
 }

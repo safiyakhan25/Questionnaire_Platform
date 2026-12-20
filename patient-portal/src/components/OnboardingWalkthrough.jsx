@@ -22,7 +22,7 @@ export default function OnboardingWalkthrough({ onDismiss }) {
       <Modal className="max-w-sm">
         <Dialog className="p-6">
           <h2 className="mb-4 text-lg font-semibold text-primary">Welcome</h2>
-          <ul className="mb-6 space-y-3 text-sm text-secondary">
+          <ul className="mb-6 space-y-3 text-sm text-primary">
             {STEPS.map((step) => (
               <li key={step}>{step}</li>
             ))}

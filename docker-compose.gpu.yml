@@ -1,0 +1,14 @@
+# Optional GPU override - only apply this on a machine with a working NVIDIA GPU visible to
+# Docker Desktop's WSL2 engine (verify first with `docker run --rm --gpus all ubuntu nvidia-smi`;
+# if that fails, Docker/WSL2 GPU passthrough isn't set up yet regardless of this file).
+#
+# Usage: docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
