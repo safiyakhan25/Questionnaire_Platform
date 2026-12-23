@@ -16,6 +16,7 @@ import com.questionnaire.questionnaire_platform.repository.QuestionRepository;
 import com.questionnaire.questionnaire_platform.repository.QuestionnaireSessionRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
@@ -55,6 +56,7 @@ public class NarrativeConfirmationService {
     private final QuestionRepository questionRepository;
     private final AssessmentService assessmentService;
     private final FamilyMemberService familyMemberService;
+    private final FamilyNarrativeExtractionService extractionService;
     private final ObjectMapper objectMapper;
 
     public NarrativeConfirmationResult confirm(UUID sessionId, NarrativeConfirmRequest request) {
@@ -183,8 +185,14 @@ public class NarrativeConfirmationService {
             return failedOutcome(itemRef, "No question exists with answerKey '" + answer.answerKey() + "'");
         }
         try {
+            // Re-coerces here, not only at the narrative's original extraction - a retry replays
+            // whatever value the patient's browser still holds (the model's original string, or one
+            // the patient edited by hand), and a value that didn't fit its question's real type the
+            // first time would otherwise fail identically on every retry forever, even once
+            // coerceValueIfString itself is improved to handle it.
+            JsonNode value = extractionService.coerceValueIfString(answer.answerKey(), answer.value());
             QuestionResponseView response = assessmentService.submitConfirmedAnswer(
-                    sessionId, familyMemberId, question.getId(), answer.value());
+                    sessionId, familyMemberId, question.getId(), value);
             return new ConfirmationItemOutcome(itemRef, ConfirmationStatus.SUCCESS, response.id(), null);
         } catch (RuntimeException e) {
             return failedOutcome(itemRef, e.getMessage());

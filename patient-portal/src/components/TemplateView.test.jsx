@@ -64,7 +64,6 @@ it('shows a small "Describe" button in the sidebar, which opens a popup on click
   vi.spyOn(client, 'getCurrentTemplate').mockResolvedValue({
     templateCode: 'DEMOGRAPHICS', templateId: 't1', completed: false, familyMemberId: null, questions: [],
   });
-  localStorage.removeItem('qp_global_narrative_used_sidebar-open');
 
   renderTV({ sessionId: 'sidebar-open', familyMemberId: null, subjectLabel: 'you', onCompleted: vi.fn(), onFamilyMemberPassEnded: vi.fn() });
 
@@ -78,7 +77,7 @@ it('shows a small "Describe" button in the sidebar, which opens a popup on click
   expect(screen.getByLabelText(/your story/i)).toBeInTheDocument();
 });
 
-it('opens the sidebar\'s whole-family narrative popup on click, on every template, and hides the button for this session once a narrative is confirmed', async () => {
+it('opens the sidebar\'s whole-family narrative popup on click, on every template, and keeps the button available after a narrative is confirmed', async () => {
   vi.spyOn(client, 'getCurrentTemplate').mockResolvedValue({
     templateCode: 'DEMOGRAPHICS', templateId: 't1', completed: false, familyMemberId: null, questions: [],
   });
@@ -86,7 +85,6 @@ it('opens the sidebar\'s whole-family narrative popup on click, on every templat
     probandAnswers: [], familyMembers: [], unmatchedFragments: [], degraded: false, degradedReason: null,
   });
   vi.spyOn(client, 'narrativeConfirm').mockResolvedValue({ outcomes: [] });
-  localStorage.removeItem('qp_global_narrative_used_sidebar-1');
 
   renderTV({ sessionId: 'sidebar-1', familyMemberId: null, subjectLabel: 'you', onCompleted: vi.fn(), onFamilyMemberPassEnded: vi.fn() });
 
@@ -99,23 +97,10 @@ it('opens the sidebar\'s whole-family narrative popup on click, on every templat
   expect(await screen.findByText(/review before saving/i)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /confirm and save/i }));
 
-  await waitFor(() => expect(screen.queryByLabelText(/your story/i)).not.toBeInTheDocument());
-  expect(screen.queryByRole('button', { name: 'Describe' })).not.toBeInTheDocument();
-  expect(localStorage.getItem('qp_global_narrative_used_sidebar-1')).toBe('true');
-});
+  fireEvent.click(await screen.findByRole('button', { name: /done/i }));
 
-it('does not show the sidebar narrative button when this session already used it', async () => {
-  localStorage.setItem('qp_global_narrative_used_sidebar-2', 'true');
-  vi.spyOn(client, 'getCurrentTemplate').mockResolvedValue({
-    templateCode: 'DEMOGRAPHICS', completed: false, familyMemberId: null, questions: [],
-  });
-
-  renderTV({ sessionId: 'sidebar-2', familyMemberId: null, subjectLabel: 'you', onCompleted: vi.fn(), onFamilyMemberPassEnded: vi.fn() });
-
-  await screen.findByRole('link', { name: 'QP' });
-  expect(screen.queryByRole('button', { name: 'Describe' })).not.toBeInTheDocument();
-
-  localStorage.removeItem('qp_global_narrative_used_sidebar-2');
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(screen.getByRole('button', { name: 'Describe' })).toBeInTheDocument();
 });
 
 it('renders the questions from the fetched template', async () => {

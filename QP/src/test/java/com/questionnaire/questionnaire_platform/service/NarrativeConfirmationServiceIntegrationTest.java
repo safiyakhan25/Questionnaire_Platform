@@ -63,6 +63,10 @@ class NarrativeConfirmationServiceIntegrationTest {
         createQuestion(questionService, basicTemplateId, "deceased", QuestionType.RADIO, 2, null, null, null);
         createQuestion(questionService, basicTemplateId, "deceased_date_time", QuestionType.DATE, 3, null, null, null);
         createQuestion(questionService, basicTemplateId, "cause_of_death", QuestionType.TEXT, 4, null, null, null);
+        createQuestion(questionService, basicTemplateId, "age", QuestionType.NUMBER, 5, null, null, null);
+        createQuestion(questionService, basicTemplateId, "gender_identity", QuestionType.RADIO, 6,
+                objectMapper.readTree("[{\"label\":\"Man\",\"value\":\"MAN\"},{\"label\":\"Woman\",\"value\":\"WOMAN\"}]"),
+                null, null);
         // A later template, never reached by either subject's own forward walk in these tests -
         // proves a confirmed answer isn't blocked by submitAnswer's own current-template check.
         UUID medicalTemplateId = createTemplate(templateService, workflowId, "MEDICAL", 2, null, SubjectScope.BOTH);
@@ -236,6 +240,60 @@ class NarrativeConfirmationServiceIntegrationTest {
         FamilyMemberResponse created = familyMemberService.getById(sessionId, outcomeFor(result, "fm-1").createdId());
         assertThat(created.deceased()).isTrue();
         assertThat(created.firstName()).isEqualTo("Sam");
+    }
+
+    // The draft value replayed here is exactly what a patient's browser still holds after an earlier
+    // confirm call reported it "Failed" (NarrativeReviewPage's "Retry failed items" resends it
+    // completely unchanged) - confirm() is the only method either the first attempt or a retry ever
+    // calls, so a raw string value that AnswerValidator would otherwise reject outright must be
+    // re-coerced here, not only once at the narrative's original extraction, or a retry could never
+    // succeed no matter how many times the patient clicked it.
+    @Test
+    void confirmCoercesANaturalLanguageDateStringForADateQuestionJustLikeARetryWould() {
+        UUID sessionId = startSession();
+
+        NarrativeConfirmationResult result = narrativeConfirmationService.confirm(sessionId, new NarrativeConfirmRequest(
+                List.of(new DraftStructuredAnswer("deceased_date_time", objectMapper.readTree("\"25 July 2005\""))),
+                List.of()));
+
+        assertThat(outcomeFor(result, "answer:deceased_date_time").status()).isEqualTo(ConfirmationStatus.SUCCESS);
+    }
+
+    @Test
+    void confirmCoercesANumberWithATrailingUnitForANumberQuestionJustLikeARetryWould() {
+        UUID sessionId = startSession();
+
+        NarrativeConfirmationResult result = narrativeConfirmationService.confirm(sessionId, new NarrativeConfirmRequest(
+                List.of(new DraftStructuredAnswer("age", objectMapper.readTree("\"20 years\""))),
+                List.of()));
+
+        assertThat(outcomeFor(result, "answer:age").status()).isEqualTo(ConfirmationStatus.SUCCESS);
+    }
+
+    @Test
+    void confirmCoercesAClinicalSexTermForARadioQuestionJustLikeARetryWould() {
+        UUID sessionId = startSession();
+
+        NarrativeConfirmationResult result = narrativeConfirmationService.confirm(sessionId, new NarrativeConfirmRequest(
+                List.of(new DraftStructuredAnswer("gender_identity", objectMapper.readTree("\"Female\""))),
+                List.of()));
+
+        assertThat(outcomeFor(result, "answer:gender_identity").status()).isEqualTo(ConfirmationStatus.SUCCESS);
+    }
+
+    // A value that already arrived as a real JSON type (not a string) - because an earlier call in
+    // this same request already coerced it, or because the patient edited it through a proper form
+    // control - must be left exactly alone: re-running string coercion on an already-real number
+    // isn't meaningful, and coerceValueIfString's own node-type guard is what this proves.
+    @Test
+    void confirmLeavesAnAlreadyNumericValueUnchanged() {
+        UUID sessionId = startSession();
+
+        NarrativeConfirmationResult result = narrativeConfirmationService.confirm(sessionId, new NarrativeConfirmRequest(
+                List.of(new DraftStructuredAnswer("age", objectMapper.readTree("20"))),
+                List.of()));
+
+        assertThat(outcomeFor(result, "answer:age").status()).isEqualTo(ConfirmationStatus.SUCCESS);
     }
 
     private ConfirmationItemOutcome outcomeFor(NarrativeConfirmationResult result, String itemRef) {

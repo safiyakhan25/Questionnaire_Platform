@@ -43,7 +43,10 @@ ai:
     # machine with no cloud credentials. bedrock calls Amazon Nova Micro over the Bedrock
     # Converse API instead - far faster per call (no CPU-bound local inference), at the cost of
     # needing AWS credentials resolvable by the default provider chain (env vars, ~/.aws/credentials,
-    # or an instance role) and per-call billing. Switch with AI_EXTRACTION_PROVIDER=bedrock.
+    # or an instance role) and per-call billing. gemini calls Google's Generative Language API (a
+    # free-tier API key from aistudio.google.com, no GCP project/billing needed) - also hosted, so
+    # it shares bedrock's fast-no-local-inference tradeoff, with its own free-tier rate limits
+    # instead of per-call billing. Switch with AI_EXTRACTION_PROVIDER=bedrock or =gemini.
     provider: ${AI_EXTRACTION_PROVIDER:ollama}
     ollama:
       base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
@@ -73,6 +76,21 @@ ai:
       # A hosted call has no local cold-start/CPU-contention tax the way qwen2.5:7b on a dev
       # machine does, so this can stay far below the Ollama timeout above.
       timeout-ms: ${AWS_BEDROCK_TIMEOUT_MS:30000}
+    gemini:
+      # Real Google host by default - only ever overridden in tests, to point at a fake local
+      # HTTP server instead.
+      base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
+      # No default - a blank key fails fast with a clear message (see callGemini) rather than
+      # sending Google a request that will just come back 403. Get one free at
+      # https://aistudio.google.com/apikey (no GCP project/billing required).
+      api-key: ${GEMINI_API_KEY:}
+      # Google retires model names surprisingly often (gemini-2.0-flash and gemini-2.5-flash were
+      # both already gone by the time this was written) - confirmed working directly against the
+      # real API (2026-12-23). If this one 404s by the time you read this, the error message itself
+      # names its replacement; override via GEMINI_MODEL rather than editing this default.
+      model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+      # Same hosted-call reasoning as bedrock's own timeout above.
+      timeout-ms: ${GEMINI_TIMEOUT_MS:30000}
   transcription:
     whisper:
       base-url: ${WHISPER_BASE_URL:http://localhost:8090}

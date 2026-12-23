@@ -97,6 +97,20 @@ class FamilyNarrativeExtractionServiceIntegrationTest {
         createQuestion(questionService, templateId, "sex_assigned_at_birth", QuestionType.RADIO,
                 4, objectMapper.readTree("[{\"label\":\"Male\",\"value\":\"MALE\"},{\"label\":\"Female\",\"value\":\"FEMALE\"}]"),
                 null, null);
+        // Mirrors the real seed data (033-seed-phase2-family-tree-content.yaml) exactly: a
+        // social-identity vocabulary that a narrative's clinical-sex phrasing ("Female") doesn't
+        // literally match.
+        createQuestion(questionService, templateId, "gender_identity", QuestionType.RADIO,
+                10, objectMapper.readTree("[{\"label\":\"Man\",\"value\":\"MAN\"},{\"label\":\"Woman\",\"value\":\"WOMAN\"},"
+                        + "{\"label\":\"Nonbinary\",\"value\":\"NONBINARY\"},{\"label\":\"Unknown\",\"value\":\"UNKNOWN\"}]"),
+                null, null);
+        // Mirrors the real seed data exactly: options coded with "+"/"-" notation, never
+        // spelled-out "positive"/"negative" words.
+        createQuestion(questionService, templateId, "blood_type", QuestionType.RADIO,
+                11, objectMapper.readTree("[{\"label\":\"A+\",\"value\":\"A_POSITIVE\"},{\"label\":\"A-\",\"value\":\"A_NEGATIVE\"},"
+                        + "{\"label\":\"AB+\",\"value\":\"AB_POSITIVE\"},{\"label\":\"AB-\",\"value\":\"AB_NEGATIVE\"},"
+                        + "{\"label\":\"Unknown\",\"value\":\"UNKNOWN\"}]"),
+                null, null);
         createQuestion(questionService, templateId, "race", QuestionType.CHECKBOX, 5,
                 objectMapper.readTree("[{\"label\":\"White\",\"value\":\"WHITE\"},{\"label\":\"Asian\",\"value\":\"ASIAN\"}]"),
                 null, null);
@@ -258,6 +272,16 @@ class FamilyNarrativeExtractionServiceIntegrationTest {
     }
 
     @Test
+    void coercesANaturalLanguageDateIntoAFullIsoDateTimeForADateQuestion() {
+        fakeModelResponse("{\"probandAnswers\":[{\"answerKey\":\"date_of_death\",\"value\":\"25 July 2005\"}],"
+                + "\"probandStructuredListAnswers\":[],\"familyMembers\":[],\"unmatchedFragments\":[]}");
+
+        NarrativeExtractionDraft draft = extractionService.extract(sessionId, "Anything.");
+
+        assertThat(draft.probandAnswers().get(0).value().asString()).isEqualTo("2005-07-25T00:00:00");
+    }
+
+    @Test
     void includesSiblingVersusChildDisambiguationGuidanceInThePrompt() {
         fakeModelResponse("{\"probandAnswers\":[],\"probandStructuredListAnswers\":[],\"familyMembers\":[],"
                 + "\"unmatchedFragments\":[]}");
@@ -289,6 +313,18 @@ class FamilyNarrativeExtractionServiceIntegrationTest {
         JsonNode value = draft.probandAnswers().get(0).value();
         assertThat(value.isString()).isTrue();
         assertThat(value.asString()).isEqualTo("a couple");
+    }
+
+    @Test
+    void coercesANumberValueWithATrailingUnitIntoARealNumberForANumberQuestion() {
+        fakeModelResponse("{\"probandAnswers\":[{\"answerKey\":\"sibling_count\",\"value\":\"2 siblings\"}],"
+                + "\"probandStructuredListAnswers\":[],\"familyMembers\":[],\"unmatchedFragments\":[]}");
+
+        NarrativeExtractionDraft draft = extractionService.extract(sessionId, "I have 2 siblings.");
+
+        JsonNode value = draft.probandAnswers().get(0).value();
+        assertThat(value.isNumber()).isTrue();
+        assertThat(value.asInt()).isEqualTo(2);
     }
 
     @Test
@@ -329,6 +365,35 @@ class FamilyNarrativeExtractionServiceIntegrationTest {
         JsonNode value = draft.probandAnswers().get(0).value();
         assertThat(value.isString()).isTrue();
         assertThat(value.asString()).isEqualTo("FEMALE");
+    }
+
+    // gender_identity's own options are Man/Woman/Nonbinary/Unknown (a social-identity vocabulary)
+    // - a narrative about this fact often uses clinical-sex terms instead ("Female"), which neither
+    // exact nor substring matching bridges on its own.
+    @Test
+    void coercesAClinicalSexTermIntoTheRealOptionValueForAGenderIdentityQuestion() {
+        fakeModelResponse("{\"probandAnswers\":[{\"answerKey\":\"gender_identity\",\"value\":\"Female\"}],"
+                + "\"probandStructuredListAnswers\":[],\"familyMembers\":[],\"unmatchedFragments\":[]}");
+
+        NarrativeExtractionDraft draft = extractionService.extract(sessionId, "Her gender identity is female.");
+
+        JsonNode value = draft.probandAnswers().get(0).value();
+        assertThat(value.isString()).isTrue();
+        assertThat(value.asString()).isEqualTo("WOMAN");
+    }
+
+    // blood_type's own options are coded "AB+"/"AB-"/... (never spelled-out "positive"/"negative")
+    // - a narrative's own spelled-out phrasing doesn't match that notation literally.
+    @Test
+    void coercesASpelledOutBloodTypeIntoTheRealOptionValueUsingPlusMinusNotation() {
+        fakeModelResponse("{\"probandAnswers\":[{\"answerKey\":\"blood_type\",\"value\":\"AB positive\"}],"
+                + "\"probandStructuredListAnswers\":[],\"familyMembers\":[],\"unmatchedFragments\":[]}");
+
+        NarrativeExtractionDraft draft = extractionService.extract(sessionId, "Her blood type is AB positive.");
+
+        JsonNode value = draft.probandAnswers().get(0).value();
+        assertThat(value.isString()).isTrue();
+        assertThat(value.asString()).isEqualTo("AB_POSITIVE");
     }
 
     @Test

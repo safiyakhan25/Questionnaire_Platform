@@ -13,18 +13,6 @@ import { ModalOverlay, Modal, Dialog } from './application/modals/modal';
 import NarrativeIntakePage from '../pages/NarrativeIntakePage';
 import { getCurrentTemplate, submitAnswer, nextTemplate, resumeAtTemplate } from '../api/client';
 
-function globalNarrativeUsedKey(sessionId) {
-  return `qp_global_narrative_used_${sessionId}`;
-}
-
-function wasGlobalNarrativeUsed(sessionId) {
-  try {
-    return localStorage.getItem(globalNarrativeUsedKey(sessionId)) === 'true';
-  } catch {
-    return false;
-  }
-}
-
 export default function TemplateView({ sessionId, familyMemberId, subjectLabel, onCompleted, onFamilyMemberPassEnded, onBackToFamilyMembers, onContinueFamilyMember }) {
   const [template, setTemplate] = useState(null);
   const [nextError, setNextError] = useState(null);
@@ -35,11 +23,6 @@ export default function TemplateView({ sessionId, familyMemberId, subjectLabel, 
   // concept of "the template before this one" (the fixed template order can branch via skip-logic,
   // so "previous in the list" isn't always "the one the user was just on").
   const [history, setHistory] = useState([]);
-  // The sidebar's whole-family narrative button (moved here from a FamilyMemberHub-only button so
-  // it's reachable from every template, not just the hub) - shown until the proband has confirmed
-  // at least one narrative through it, then hidden for the rest of this session (localStorage, same
-  // "seen once" pattern AssessmentPage already uses for the onboarding walkthrough).
-  const [hasUsedGlobalNarrative, setHasUsedGlobalNarrative] = useState(() => wasGlobalNarrativeUsed(sessionId));
   // Just a small button in the sidebar - clicking it pops the whole type-or-record-then-review flow
   // into its own popup rather than taking up permanent sidebar space.
   const [isGlobalNarrativeOpen, setIsGlobalNarrativeOpen] = useState(false);
@@ -74,19 +57,6 @@ export default function TemplateView({ sessionId, familyMemberId, subjectLabel, 
     return getCurrentTemplate(sessionId, familyMemberId).then((result) => {
       if (requestTokenRef.current === token) setTemplate(result);
     });
-  };
-
-  useEffect(() => {
-    setHasUsedGlobalNarrative(wasGlobalNarrativeUsed(sessionId));
-  }, [sessionId]);
-
-  const markGlobalNarrativeUsed = () => {
-    try {
-      localStorage.setItem(globalNarrativeUsedKey(sessionId), 'true');
-    } catch {
-      // Best-effort only - worst case the box reappears next load, which is harmless.
-    }
-    setHasUsedGlobalNarrative(true);
   };
 
   useEffect(() => {
@@ -190,23 +160,21 @@ export default function TemplateView({ sessionId, familyMemberId, subjectLabel, 
           />
           {/* Pinned to the bottom (md:mt-auto), same spot these two sit in when the sidebar is open. */}
           <div className="flex flex-col items-center gap-3 md:mt-auto">
-            {!hasUsedGlobalNarrative && (
-              <Tooltip
-                title="Describe yourself & family"
-                description="Tell us about yourself and your family in your own words - we'll automatically fill in matching answers across your assessment."
-                placement="right"
-              >
-                <Button
-                  type="button"
-                  color="primary"
-                  size="md"
-                  iconLeading={MessageChatCircle}
-                  aria-label="Describe yourself & family"
-                  className="shadow-md *:data-icon:text-white! hover:*:data-icon:text-white!"
-                  onClick={() => setIsGlobalNarrativeOpen(true)}
-                />
-              </Tooltip>
-            )}
+            <Tooltip
+              title="Describe yourself & family"
+              description="Tell us about yourself and your family in your own words - we'll automatically fill in matching answers across your assessment."
+              placement="right"
+            >
+              <Button
+                type="button"
+                color="primary"
+                size="md"
+                iconLeading={MessageChatCircle}
+                aria-label="Describe yourself & family"
+                className="shadow-md *:data-icon:text-white! hover:*:data-icon:text-white!"
+                onClick={() => setIsGlobalNarrativeOpen(true)}
+              />
+            </Tooltip>
             <Tooltip
               title="Pedigree Viewer"
               description="See a family tree diagram built automatically from the family members and relationships recorded so far."
@@ -256,15 +224,13 @@ export default function TemplateView({ sessionId, familyMemberId, subjectLabel, 
 
           {/* Pinned to the bottom (md:mt-auto). */}
           <div className="mt-4 w-full space-y-1 border-t border-white/15 pt-4 md:mt-auto">
-            {!hasUsedGlobalNarrative && (
-              <SidebarNavButton
-                icon={MessageChatCircle}
-                label="Describe"
-                tooltipTitle="Describe yourself & family"
-                tooltip="Tell us about yourself and your family in your own words - we'll automatically fill in matching answers across your assessment."
-                onClick={() => setIsGlobalNarrativeOpen(true)}
-              />
-            )}
+            <SidebarNavButton
+              icon={MessageChatCircle}
+              label="Describe"
+              tooltipTitle="Describe yourself & family"
+              tooltip="Tell us about yourself and your family in your own words - we'll automatically fill in matching answers across your assessment."
+              onClick={() => setIsGlobalNarrativeOpen(true)}
+            />
             <SidebarNavButton
               icon={GitBranch02}
               label="Pedigree Viewer"
@@ -381,7 +347,6 @@ export default function TemplateView({ sessionId, familyMemberId, subjectLabel, 
                   setGlobalNarrativeKey((k) => k + 1);
                 }}
                 onConfirmed={() => {
-                  markGlobalNarrativeUsed();
                   refresh();
                   setFamilyMemberHubRefreshKey((k) => k + 1);
                 }}

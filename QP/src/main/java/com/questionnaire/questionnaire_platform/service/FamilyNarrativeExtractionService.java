@@ -51,11 +51,15 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -100,6 +104,10 @@ public class FamilyNarrativeExtractionService {
     private final HttpClient httpClient;
     private final BedrockRuntimeClient bedrockRuntimeClient;
     private final String bedrockModelId;
+    private final String geminiBaseUrl;
+    private final String geminiApiKey;
+    private final String geminiModel;
+    private final Duration geminiTimeout;
 
     public FamilyNarrativeExtractionService(
             QuestionnaireSessionRepository sessionRepository,
@@ -114,7 +122,11 @@ public class FamilyNarrativeExtractionService {
             @Value("${ai.extraction.ollama.base-url}") String baseUrl,
             @Value("${ai.extraction.ollama.model}") String model,
             @Value("${ai.extraction.ollama.timeout-ms}") long timeoutMs,
-            @Value("${ai.extraction.bedrock.model-id}") String bedrockModelId) {
+            @Value("${ai.extraction.bedrock.model-id}") String bedrockModelId,
+            @Value("${ai.extraction.gemini.base-url}") String geminiBaseUrl,
+            @Value("${ai.extraction.gemini.api-key}") String geminiApiKey,
+            @Value("${ai.extraction.gemini.model}") String geminiModel,
+            @Value("${ai.extraction.gemini.timeout-ms}") long geminiTimeoutMs) {
         this.sessionRepository = sessionRepository;
         this.questionRepository = questionRepository;
         this.templateRepository = templateRepository;
@@ -131,6 +143,10 @@ public class FamilyNarrativeExtractionService {
                 .connectTimeout(timeout)
                 .build();
         this.bedrockModelId = bedrockModelId;
+        this.geminiBaseUrl = geminiBaseUrl;
+        this.geminiApiKey = geminiApiKey;
+        this.geminiModel = geminiModel;
+        this.geminiTimeout = Duration.ofMillis(geminiTimeoutMs);
     }
 
     public NarrativeExtractionDraft extract(UUID sessionId, String narrative) {
@@ -348,14 +364,18 @@ public class FamilyNarrativeExtractionService {
         return fullName.isEmpty() ? "this family member" : fullName;
     }
 
-    // Dispatches to whichever provider ai.extraction.provider names. Both branches return the
+    // Dispatches to whichever provider ai.extraction.provider names. Every branch returns the
     // same shape every caller already expects - a JSON envelope with the generated text under a
     // "response" key - so extract()/extractForTemplate() never need to know which provider ran:
-    // callOllama's envelope is exactly Ollama's own /api/generate response body, and callBedrock
-    // builds an equivalent one-field envelope around whatever the Bedrock tool call returned.
+    // callOllama's envelope is exactly Ollama's own /api/generate response body, and
+    // callBedrock/callGemini each build an equivalent one-field envelope around whatever their
+    // own provider returned.
     private String callModel(String prompt, JsonNode responseSchema) {
         if ("bedrock".equalsIgnoreCase(provider)) {
             return callBedrock(prompt, responseSchema);
+        }
+        if ("gemini".equalsIgnoreCase(provider)) {
+            return callGemini(prompt, responseSchema);
         }
         return callOllama(prompt, responseSchema);
     }
@@ -399,6 +419,157 @@ public class FamilyNarrativeExtractionService {
         }
 
         return response.body();
+    }
+
+    // Google's Generative Language API (a free API key from aistudio.google.com, not Vertex AI -
+    // no GCP project/billing needed) - its own schema-constrained-output knob is
+    // generationConfig.responseSchema/responseMimeType, analogous to Ollama's "format" field, so
+    // responseSchema is reused as-is, just run through toGeminiSchema first (see its own comment).
+    // Unlike Ollama/Bedrock, this is a hosted provider with its own API key and free-tier rate
+    // limit - callers see that as a 429, handled as its own distinct failure message below rather
+    // than folded into the generic "unexpected response" case.
+    // Google's free-tier models have been observed returning 503 "currently experiencing high
+    // demand" under real conditions (confirmed directly against the real API, twice, while building
+    // this integration) - its own error message calls these spikes "usually temporary", so a
+    // couple of short, immediate retries resolves most of them without ever surfacing a failure to
+    // the patient at all. 429 (quota/rate-limit) is deliberately NOT retried here - that's a budget
+    // being exhausted, not a transient server hiccup, and retrying immediately would only burn
+    // through it faster.
+    private static final int GEMINI_MAX_ATTEMPTS = 3;
+    private static final List<Duration> GEMINI_RETRY_BACKOFF = List.of(Duration.ofSeconds(1), Duration.ofSeconds(2));
+
+    private HttpResponse<String> sendGeminiRequest(HttpRequest request) {
+        for (int attempt = 1; attempt <= GEMINI_MAX_ATTEMPTS; attempt++) {
+            HttpResponse<String> response;
+            try {
+                response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            } catch (HttpTimeoutException e) {
+                log.warn("Gemini narrative-extraction model call timed out after {}", geminiTimeout, e);
+                throw new ModelCallFailure("The Gemini extraction model took too long to respond.");
+            } catch (IOException | InterruptedException e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                log.warn("Gemini narrative-extraction model call failed", e);
+                throw new ModelCallFailure("The Gemini extraction model is not reachable.");
+            }
+            if (response.statusCode() != 503 || attempt == GEMINI_MAX_ATTEMPTS) {
+                return response;
+            }
+            log.warn("Gemini narrative-extraction model overloaded (HTTP 503), retrying (attempt {}/{})",
+                    attempt, GEMINI_MAX_ATTEMPTS);
+            sleepUninterruptibly(GEMINI_RETRY_BACKOFF.get(attempt - 1));
+        }
+        throw new IllegalStateException("unreachable");
+    }
+
+    private static void sleepUninterruptibly(Duration duration) {
+        try {
+            Thread.sleep(duration.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private String callGemini(String prompt, JsonNode responseSchema) {
+        if (geminiApiKey == null || geminiApiKey.isBlank()) {
+            throw new ModelCallFailure(
+                    "Gemini extraction is selected (ai.extraction.provider=gemini) but no API key is configured - "
+                            + "set GEMINI_API_KEY (get one free at https://aistudio.google.com/apikey).");
+        }
+
+        ObjectNode partNode = objectMapper.createObjectNode();
+        partNode.put("text", prompt);
+        ObjectNode contentNode = objectMapper.createObjectNode();
+        contentNode.put("role", "user");
+        contentNode.set("parts", objectMapper.createArrayNode().add(partNode));
+
+        ObjectNode generationConfig = objectMapper.createObjectNode();
+        generationConfig.put("responseMimeType", "application/json");
+        generationConfig.set("responseSchema", toGeminiSchema(responseSchema));
+
+        ObjectNode requestBody = objectMapper.createObjectNode();
+        requestBody.set("contents", objectMapper.createArrayNode().add(contentNode));
+        requestBody.set("generationConfig", generationConfig);
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(geminiBaseUrl + "/v1beta/models/" + geminiModel + ":generateContent"))
+                .header("Content-Type", "application/json")
+                .header("x-goog-api-key", geminiApiKey)
+                .timeout(geminiTimeout)
+                .POST(HttpRequest.BodyPublishers.ofString(requestBody.toString(), StandardCharsets.UTF_8))
+                .build();
+
+        HttpResponse<String> response = sendGeminiRequest(request);
+
+        if (response.statusCode() == 429) {
+            log.warn("Gemini narrative-extraction model rate-limited (HTTP 429): {}", response.body());
+            throw new ModelCallFailure("The Gemini extraction model is rate-limited - please wait and try again.");
+        }
+        if (response.statusCode() == 503) {
+            log.warn("Gemini narrative-extraction model still overloaded after retrying (HTTP 503): {}", response.body());
+            throw new ModelCallFailure(
+                    "The Gemini extraction model is temporarily overloaded (Google's free tier) - please try again shortly.");
+        }
+        if (response.statusCode() != 200) {
+            log.warn("Gemini narrative-extraction model returned HTTP {}: {}", response.statusCode(), response.body());
+            throw new ModelCallFailure("The Gemini extraction model returned an unexpected response.");
+        }
+
+        JsonNode body;
+        try {
+            body = objectMapper.readTree(response.body());
+        } catch (RuntimeException e) {
+            log.warn("Gemini narrative-extraction response body was not valid JSON", e);
+            throw new ModelCallFailure("The Gemini extraction model returned an unexpected response.");
+        }
+
+        JsonNode candidates = body.path("candidates");
+        JsonNode textNode = candidates.isArray() && !candidates.isEmpty()
+                ? candidates.get(0).path("content").path("parts").path(0).path("text")
+                : objectMapper.nullNode();
+        if (textNode.getNodeType() != JsonNodeType.STRING) {
+            // A blocked (SAFETY/RECITATION) or truncated (MAX_TOKENS) candidate carries no usable
+            // text at all - logged so the actual reason is visible, never guessed at in the
+            // message a patient sees.
+            String finishReason = candidates.isArray() && !candidates.isEmpty()
+                    ? candidates.get(0).path("finishReason").asString("UNKNOWN") : "UNKNOWN";
+            log.warn("Gemini narrative-extraction response contained no usable text (finishReason={})", finishReason);
+            throw new ModelCallFailure("The Gemini extraction model returned no usable output.");
+        }
+
+        ObjectNode envelope = objectMapper.createObjectNode();
+        envelope.put("response", textNode.asString());
+        return envelope.toString();
+    }
+
+    // Gemini's responseSchema shares buildResponseSchema()'s own conservative JSON-Schema-like
+    // shape (type/properties/items/required/enum - see buildResponseSchema's own comment), but its
+    // "type" values are the protobuf Schema enum's names, which are uppercase (OBJECT, STRING,
+    // ARRAY, BOOLEAN...) rather than the lowercase JSON Schema convention used everywhere else in
+    // this file. Confirmed against a real call to the real API (2026-12-23, gemini-3.5-flash-lite)
+    // - the uppercased schema was accepted and the model's output matched it exactly.
+    private JsonNode toGeminiSchema(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return objectMapper.nullNode();
+        }
+        if (node.getNodeType() == JsonNodeType.OBJECT) {
+            ObjectNode result = objectMapper.createObjectNode();
+            node.properties().forEach(entry -> {
+                if ("type".equals(entry.getKey()) && entry.getValue().getNodeType() == JsonNodeType.STRING) {
+                    result.put("type", entry.getValue().asString().toUpperCase(Locale.ENGLISH));
+                } else {
+                    result.set(entry.getKey(), toGeminiSchema(entry.getValue()));
+                }
+            });
+            return result;
+        }
+        if (node.getNodeType() == JsonNodeType.ARRAY) {
+            ArrayNode result = objectMapper.createArrayNode();
+            node.forEach(child -> result.add(toGeminiSchema(child)));
+            return result;
+        }
+        return node;
     }
 
     // Bedrock has no "format"/grammar-constrained generation knob the way Ollama does, so the
@@ -567,6 +738,20 @@ public class FamilyNarrativeExtractionService {
 
     private static final Pattern YEAR_ONLY = Pattern.compile("^(\\d{4})$");
     private static final Pattern YEAR_AND_MONTH = Pattern.compile("^(\\d{4}-\\d{2})$");
+    private static final Pattern LEADING_NUMBER = Pattern.compile("-?\\d+(\\.\\d+)?");
+
+    // The model's own narrative-dictated phrasing for a full date is never ISO ("25 July 2005",
+    // "July 25, 2005"), since nothing in the prompt asks for ISO specifically - confirmed failing
+    // outright against AnswerValidator.parseDate (strict LocalDateTime.parse) before this list
+    // existed. No slash-separated formats (dd/MM vs MM/dd) are included deliberately: that notation
+    // is genuinely ambiguous (e.g. "01/02/2005") and guessing wrong would silently store the wrong
+    // date, worse than leaving it as a patient-correctable failure.
+    private static final List<DateTimeFormatter> NATURAL_LANGUAGE_DATE_FORMATS = List.of(
+            DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("MMMM d yyyy", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ENGLISH));
 
     // A narrative often states only a year ("died in 2015") or a year and month, never a full
     // date - but AnswerValidator.parseDate requires a complete ISO date-time (LocalDateTime.parse),
@@ -574,7 +759,7 @@ public class FamilyNarrativeExtractionService {
     // same person succeeds (easy to miss in a list of mostly-"Saved" badges). Defaulting to
     // January 1st / the 1st of that month, midnight, keeps the one fact the patient did state
     // instead of silently losing it - a string that already looks like a full date/date-time, or
-    // that doesn't match either partial shape, passes through unchanged for AnswerValidator to
+    // that doesn't match any recognized shape, passes through unchanged for AnswerValidator to
     // accept or reject as it already does.
     private static String normalizePartialDate(String raw) {
         if (raw == null) {
@@ -589,8 +774,22 @@ public class FamilyNarrativeExtractionService {
         if (yearAndMonth.matches()) {
             return trimmed + "-01T00:00:00";
         }
+        for (DateTimeFormatter formatter : NATURAL_LANGUAGE_DATE_FORMATS) {
+            try {
+                LocalDate parsed = LocalDate.parse(trimmed, formatter);
+                // Explicit format rather than LocalDateTime.toString(), which omits ":00" seconds
+                // at midnight - kept identical in shape to the year-only/year-and-month results
+                // above, both of which AnswerValidator.parseDate already accepts either way.
+                return parsed.atStartOfDay().format(ISO_DATE_TIME_AT_MIDNIGHT);
+            } catch (DateTimeParseException e) {
+                // Not this shape - try the next one.
+            }
+        }
         return raw;
     }
+
+    private static final DateTimeFormatter ISO_DATE_TIME_AT_MIDNIGHT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss", Locale.ENGLISH);
 
     // RawStructuredAnswer.value is always a plain String (buildResponseSchema's own conservative
     // choice - Ollama's schema-to-grammar conversion doesn't tolerate a oneOf/nullable "could be a
@@ -699,6 +898,23 @@ public class FamilyNarrativeExtractionService {
         return result;
     }
 
+    // NarrativeConfirmationService's own confirm/retry path (Ticket 6/8) never re-extracts - it
+    // replays an already-drafted value exactly as the patient's browser still holds it, whether
+    // that's the model's original string or one the patient edited by hand. coerceValue only ever
+    // runs here, at draft-build time, so a value that still doesn't fit its question's real type
+    // when first drafted (reported "Failed" to the patient) would keep failing identically on every
+    // retry forever, even after this method itself is fixed to handle it - this package-visible
+    // entry point lets confirmation re-run the exact same coercion on every retry (and on the very
+    // first confirm too), not only on the narrative's original extraction. A value that already
+    // coerced to a real type (not a JSON string) on an earlier successful call is passed through
+    // unchanged - it has nothing left for a string-oriented coercion to do.
+    JsonNode coerceValueIfString(String answerKey, JsonNode value) {
+        if (value == null || value.getNodeType() != JsonNodeType.STRING) {
+            return value;
+        }
+        return coerceValue(answerKey, value.asString());
+    }
+
     private JsonNode coerceValue(String answerKey, String rawValue) {
         JsonNode asText = objectMapper.valueToTree(rawValue);
         Question question = questionRepository.findByAnswerKey(answerKey).orElse(null);
@@ -707,11 +923,20 @@ public class FamilyNarrativeExtractionService {
         }
 
         if (question.getType() == QuestionType.NUMBER) {
-            try {
-                return objectMapper.valueToTree(Double.parseDouble(rawValue.trim()));
-            } catch (NumberFormatException e) {
-                return asText;
+            // The model often answers a NUMBER question with a unit attached ("20 years", "5 kg")
+            // rather than a bare digit string - Double.parseDouble rejects that outright (it
+            // requires the ENTIRE trimmed string to be numeric), so the leading numeric run is
+            // pulled out first. A value with no leading number at all ("a couple") still falls
+            // through to asText unchanged, same as before.
+            Matcher leadingNumber = LEADING_NUMBER.matcher(rawValue.trim());
+            if (leadingNumber.find()) {
+                try {
+                    return objectMapper.valueToTree(Double.parseDouble(leadingNumber.group()));
+                } catch (NumberFormatException e) {
+                    return asText;
+                }
             }
+            return asText;
         }
 
         if (question.getType() == QuestionType.DATE) {
@@ -803,7 +1028,45 @@ public class FamilyNarrativeExtractionService {
                 return option.path("value");
             }
         }
+        // Last-resort tier, tried only once neither exact nor substring matched anything - a small,
+        // known set of notation/vocabulary gaps between how a patient narrative phrases a fact and
+        // how a specific option set encodes it, confirmed against real seed data:
+        // - blood_type's own options are "A+"/"A-"/... (never spelled-out "positive"/"negative"),
+        //   so normalizing both sides to words first lets "AB positive" reach "AB+".
+        // - gender_identity's own options are Man/Woman/Nonbinary (a social-identity vocabulary),
+        //   while a narrative about this fact often uses clinical-sex terms instead ("Female"/
+        //   "Male") - the synonym map bridges only this specific, common pair.
+        // Checked last so it can never shadow a real option that already matched literally.
+        // Exact equality only, deliberately not a substring check like the tier above - these two
+        // normalizations are meant to turn an equivalent phrase into the IDENTICAL canonical form
+        // ("woman"/"woman", "ab positive"/"ab positive"), and a substring check here would wrongly
+        // match "Man" against normalized "Woman" (which literally contains "man").
+        String normalizedText = SEX_GENDER_SYNONYMS.getOrDefault(text.toLowerCase(), text.toLowerCase());
+        String normalizedTextNotation = normalizeSignNotation(normalizedText);
+        for (JsonNode option : options) {
+            String label = option.path("label").asString(null);
+            if (label != null && normalizeSignNotation(label.toLowerCase()).equals(normalizedTextNotation)) {
+                return option.path("value");
+            }
+        }
         return null;
+    }
+
+    private static final Map<String, String> SEX_GENDER_SYNONYMS = Map.of(
+            "female", "woman",
+            "male", "man");
+
+    // "AB+"/"A-" -> "ab positive"/"a negative", so a spelled-out narrative value ("AB positive")
+    // can be compared against a symbol-coded option label on equal footing. A label/text with no
+    // trailing sign is returned unchanged.
+    private static String normalizeSignNotation(String lowercaseText) {
+        if (lowercaseText.endsWith("+")) {
+            return lowercaseText.substring(0, lowercaseText.length() - 1).trim() + " positive";
+        }
+        if (lowercaseText.endsWith("-")) {
+            return lowercaseText.substring(0, lowercaseText.length() - 1).trim() + " negative";
+        }
+        return lowercaseText;
     }
 
     // A handful of grammatical filler words ignored when deciding whether an unmatched/out-of-scope

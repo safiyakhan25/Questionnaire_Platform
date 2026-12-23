@@ -12,6 +12,11 @@ services:
 
   ollama:
     image: ollama/ollama
+    environment:
+      # Ollama unloads an idle model after ~5 minutes by default, forcing a ~35s+ reload (confirmed
+      # in this container's own logs: "llama-server started in 36.78 seconds") on the next call if
+      # calls aren't back-to-back. -1 keeps it loaded indefinitely once used.
+      OLLAMA_KEEP_ALIVE: -1
     volumes:
       - ollama_data:/root/.ollama
     ports:
@@ -31,11 +36,22 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/questionnaire_platform_final
       DB_PASSWORD: ${DB_PASSWORD:-questionnaire_app_pw}
       OLLAMA_BASE_URL: http://ollama:11434
-      OLLAMA_TIMEOUT_MS: ${OLLAMA_TIMEOUT_MS:-120000}
+      # Measured directly in this container's own logs: prompt processing alone ran at ~9.5
+      # tokens/sec, so a 1349-token per-template prompt needs ~140s just for prefill, before
+      # generation even starts - 120s left zero margin and was timing out on every single call.
+      OLLAMA_TIMEOUT_MS: ${OLLAMA_TIMEOUT_MS:-240000}
+      # ollama (local, default) | bedrock | gemini - see application.yml's own comment for tradeoffs.
       AI_EXTRACTION_PROVIDER: ${AI_EXTRACTION_PROVIDER:-ollama}
+      # Only read when AI_EXTRACTION_PROVIDER=gemini. Free key, no GCP project/billing needed:
+      # https://aistudio.google.com/apikey
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
       # Only resolves if you also run the pedigree service yourself (not included here - it lives
       # in a separate PedigreeDraw repo). Safe to leave unset if this demo doesn't use that feature.
       PEDIGREE_BASE_URL: ${PEDIGREE_BASE_URL:-http://host.docker.internal:8082}
+      # Same reasoning - the whisper transcription service runs as its own container outside this
+      # compose project, reachable from inside the backend container via the host's published port.
+      WHISPER_BASE_URL: ${WHISPER_BASE_URL:-http://host.docker.internal:8090}
     ports:
       - "8081:8081"
     depends_on:
